@@ -1,0 +1,2077 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pixel World — Карта без скидання при оновленні та Адмін J+G</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #091521;
+      color: #f2f4f8;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+    #canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: crosshair;
+      image-rendering: pixelated;
+    }
+    .auth-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 12, 20, 0.88);
+      backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 16px;
+    }
+    .auth-card {
+      width: 100%;
+      max-width: 360px;
+      background: #0f2033;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 14px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+    }
+    .auth-card h2 {
+      font-size: 18px;
+      color: #90e0ef;
+    }
+    .hud-top {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+      pointer-events: none;
+      flex-wrap: wrap;
+    }
+    .panel {
+      pointer-events: auto;
+      background: rgba(12, 22, 34, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      backdrop-filter: blur(6px);
+      flex-wrap: wrap;
+    }
+    .side-panel {
+      position: fixed;
+      top: 64px;
+      right: 12px;
+      width: 325px;
+      max-height: calc(100vh - 210px);
+      overflow-y: auto;
+      background: rgba(12, 22, 34, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 12px;
+      padding: 12px;
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      backdrop-filter: blur(6px);
+      z-index: 15;
+    }
+    .side-section {
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      padding-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .side-section:first-child {
+      border-top: none;
+      padding-top: 0;
+    }
+    .side-title {
+      font-weight: 700;
+      font-size: 12px;
+      color: #90e0ef;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .hud-bottom {
+      position: fixed;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(12, 22, 34, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 12px;
+      padding: 9px 12px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: center;
+      max-width: 96vw;
+      z-index: 10;
+    }
+    .swatch {
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      border: 2px solid transparent;
+      cursor: pointer;
+      transition: transform 0.1s ease;
+    }
+    .swatch:hover { transform: scale(1.1); }
+    .swatch.active {
+      border-color: #ffffff;
+      transform: scale(1.15);
+    }
+    .swatch.reserved {
+      opacity: 0.45;
+    }
+    button.tool-btn, input.text-input, select.select-input {
+      background: #1d354f;
+      color: #f2f4f8;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 7px;
+      padding: 6px 9px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    input.text-input, select.select-input {
+      cursor: text;
+      background: #102033;
+    }
+    select.select-input { cursor: pointer; }
+    button.tool-btn:hover:not(:disabled) { background: #29496b; }
+    button.tool-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    button.tool-btn.active {
+      border-color: #56cfe1;
+      background: #174b66;
+    }
+    button.accept-btn {
+      background: #1b5e38;
+      border-color: #4ade80;
+    }
+    button.decline-btn {
+      background: #6b222a;
+      border-color: #f87171;
+    }
+    .minimap-box {
+      position: fixed;
+      left: 12px;
+      bottom: 86px;
+      width: 240px;
+      height: 120px;
+      background: rgba(12, 22, 34, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      z-index: 10;
+    }
+    #minimap {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: pointer;
+      image-rendering: pixelated;
+    }
+    .hint {
+      position: fixed;
+      bottom: 86px;
+      left: 264px;
+      font-size: 11px;
+      color: rgba(242, 244, 248, 0.72);
+      background: rgba(12, 22, 34, 0.75);
+      padding: 5px 9px;
+      border-radius: 8px;
+      pointer-events: none;
+      z-index: 10;
+    }
+    .live-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #4ade80;
+      margin-right: 5px;
+    }
+    .state-item, .intel-item, .invite-card, .audit-item {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 8px;
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .invite-card {
+      background: rgba(86, 207, 225, 0.09);
+      border-color: rgba(86, 207, 225, 0.35);
+    }
+    .state-head, .intel-row, .btn-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .color-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 3px;
+      display: inline-block;
+      border: 1px solid rgba(255,255,255,0.4);
+      flex-shrink: 0;
+    }
+    .muted {
+      color: rgba(242, 244, 248, 0.65);
+      font-size: 11px;
+    }
+    .status-msg {
+      color: #ffd166;
+      font-size: 11px;
+      min-height: 14px;
+    }
+    .admin-badge {
+      color: #facc15;
+      font-weight: 700;
+    }
+    .history-banner {
+      background: rgba(250, 204, 21, 0.16);
+      border: 1px solid rgba(250, 204, 21, 0.5);
+      color: #fde047;
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 11px;
+      display: none;
+      flex-direction: column;
+      gap: 5px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+
+  <!-- Вікно реєстрації / входу перед грою -->
+  <div class="auth-backdrop" id="authModal">
+    <div class="auth-card">
+      <h2>Реєстрація та вхід у гру</h2>
+      <div class="muted">Придумай нікнейм і пароль для збереження профілю.</div>
+      <div>
+        <div class="muted" style="margin-bottom:4px;">Нікнейм</div>
+        <input class="text-input" id="authNickInput" maxlength="16" placeholder="Введи нікнейм..." style="width:100%" />
+      </div>
+      <div>
+        <div class="muted" style="margin-bottom:4px;">Пароль</div>
+        <input class="text-input" id="authPassInput" type="password" maxlength="32" placeholder="Введи пароль..." style="width:100%" />
+      </div>
+      <div class="status-msg" id="authError"></div>
+      <button class="tool-btn" id="authSubmitBtn" style="padding:8px 12px; font-weight:600;">Увійти в гру</button>
+    </div>
+  </div>
+
+  <div class="hud-top">
+    <div class="panel">
+      <div><span class="live-dot"></span>Онлайн: <strong id="onlineStatus">Локальні вкладки</strong></div>
+      <div>Гравець: <strong id="hudNick">—</strong></div>
+      <div>Рейтинг: <strong id="rankName">Новачок</strong></div>
+      <div>Заряд: <strong id="charges">20 / 20</strong> <span id="timer"></span></div>
+      <div>Поставлено: <strong id="placedCount">0</strong></div>
+      <div>Коорд: <strong id="coords">—</strong></div>
+    </div>
+    <div class="panel">
+      <button class="tool-btn" id="reauthBtn">Змінити акаунт</button>
+      <button class="tool-btn" id="toggleSideBtn">Меню гравця</button>
+      <button class="tool-btn" id="zoomInBtn">+</button>
+      <button class="tool-btn" id="zoomOutBtn">-</button>
+      <button class="tool-btn" id="resetViewBtn">Вся карта</button>
+    </div>
+  </div>
+
+  <!-- Правий бічний інтерфейс: показує лише дозволені за рангом/привілеями блоки -->
+  <aside class="side-panel" id="sidePanel">
+    <div class="side-section">
+      <div class="side-title">Профіль і рейтинг</div>
+      <div class="muted" id="nextRankInfo">Наступний ранг: Досвідчений (850 пкс)</div>
+      <div class="muted" id="perkInfo">Відновлення: 1 пкс / 2.5с · Макс: 20</div>
+    </div>
+
+    <!-- Відкривається ТІЛЬКИ для Адміна (Joar) за комбінацією клавіш J + G -->
+    <div class="side-section" id="adminPanelSection" style="display:none;">
+      <div class="side-title" style="color:#facc15;">Панель Адміна (J + G)</div>
+
+      <div class="muted"><strong>Моє звання (вільне перемикання):</strong></div>
+      <div style="display:flex; gap:6px; align-items:center;">
+        <select class="select-input" id="adminSelfRankSelect" style="flex:1">
+          <option value="admin">Адмін</option>
+          <option value="novice">Новачок</option>
+          <option value="experienced">Досвідчений</option>
+          <option value="pro">Професіонал</option>
+          <option value="sweat">Задрот</option>
+        </select>
+        <button class="tool-btn" id="adminApplySelfRankBtn">Поставити</button>
+      </div>
+
+      <div class="muted" style="margin-top:4px;"><strong>Пензель масової заливки / очистки:</strong></div>
+      <div style="display:flex; gap:6px; align-items:center;">
+        <select class="select-input" id="adminBrushSizeSelect" style="flex:1">
+          <option value="1">1×1 (звичайний)</option>
+          <option value="3">3×3 (блок)</option>
+          <option value="5">5×5 (великий блок)</option>
+          <option value="9">9×9 (мега-заливка)</option>
+        </select>
+        <button class="tool-btn" id="adminStealthBtn">Стелс: ВИМК</button>
+      </div>
+
+      <div class="muted" style="margin-top:4px;"><strong>Телепорт по координатах:</strong></div>
+      <div style="display:flex; gap:6px; align-items:center;">
+        <input class="text-input" id="adminTpX" type="number" min="0" max="4319" placeholder="X" style="width:72px" />
+        <input class="text-input" id="adminTpY" type="number" min="0" max="2159" placeholder="Y" style="width:72px" />
+        <button class="tool-btn" id="adminTpBtn" style="flex:1">Телепорт</button>
+      </div>
+
+      <div class="muted" style="margin-top:4px;"><strong>Видати звання гравцю:</strong></div>
+      <input class="text-input" id="adminGrantNickInput" maxlength="16" placeholder="Нік гравця..." />
+      <div style="display:flex; gap:6px; align-items:center;">
+        <select class="select-input" id="adminGrantRankSelect" style="flex:1">
+          <option value="novice">Новачок</option>
+          <option value="experienced">Досвідчений</option>
+          <option value="pro">Професіонал</option>
+          <option value="sweat">Задрот</option>
+        </select>
+        <button class="tool-btn" id="adminGrantRankBtn">Видати</button>
+      </div>
+
+      <div class="muted" style="margin-top:4px;"><strong>Бан / розбан гравця на сервері:</strong></div>
+      <div style="display:flex; gap:6px; align-items:center;">
+        <input class="text-input" id="adminBanNickInput" maxlength="16" placeholder="Нік гравця..." style="flex:1" />
+        <button class="tool-btn decline-btn" id="adminBanBtn">Бан</button>
+        <button class="tool-btn" id="adminUnbanBtn">Розбан</button>
+      </div>
+      <div id="bannedListBox" class="muted">Забанені: немає</div>
+
+      <div class="muted" style="margin-top:4px;"><strong>Керування державами та сервером:</strong></div>
+      <div style="display:flex; gap:6px; align-items:center;">
+        <input class="text-input" id="adminDeleteStateLeaderInput" maxlength="16" placeholder="Нік лідера держави..." style="flex:1" />
+        <button class="tool-btn decline-btn" id="adminDeleteStateBtn">Видалити</button>
+      </div>
+      <div class="btn-row">
+        <button class="tool-btn" id="adminBonusAllBtn" style="flex:1">Бонус усім (+10 пкс)</button>
+        <button class="tool-btn" id="adminClearLogBtn" style="flex:1">Очистити лог</button>
+      </div>
+
+      <div class="muted" style="margin-top:4px;"><strong>Історія карти по днях:</strong></div>
+      <div class="history-banner" id="historyBanner">
+        <div id="historyBannerText">Перегляд архівної карти</div>
+        <button class="tool-btn" id="exitHistoryViewBtn">Повернути поточну карту</button>
+      </div>
+      <div style="display:flex; gap:6px; align-items:center;">
+        <select class="select-input" id="historyDateSelect" style="flex:1"></select>
+        <button class="tool-btn" id="viewHistoryDayBtn">Відкрити день</button>
+      </div>
+      <button class="tool-btn" id="adminSaveSnapshotBtn">Зберегти знімок сьогоднішньої карти</button>
+
+      <div class="muted" style="margin-top:4px;"><strong>Лог усіх дій на сервері:</strong></div>
+      <div id="adminAuditFeed" style="display:flex; flex-direction:column; gap:4px; max-height:150px; overflow-y:auto;"></div>
+    </div>
+
+    <!-- Показується лише якщо гравцю надійшло запрошення -->
+    <div class="side-section" id="invitesSection" style="display:none;">
+      <div class="side-title">Запрошення в державу</div>
+      <div id="invitesList" style="display:flex; flex-direction:column; gap:6px;"></div>
+    </div>
+
+    <!-- Створення держави: відкривається з 850 пкс або для Адміна -->
+    <div class="side-section" id="createStateSection" style="display:none;">
+      <div class="side-title">Офіційна держава (від 850 пкс)</div>
+      <input class="text-input" id="stateNameInput" maxlength="22" placeholder="Назва держави..." />
+      <button class="tool-btn" id="createStateBtn">Створити та забронювати колір</button>
+      <div class="muted" id="myStateInfo">Держава: немає</div>
+
+      <div id="recruitBox" style="display:none; flex-direction:column; gap:5px; margin-top:4px;">
+        <div class="muted"><strong>Додати гравця в державу:</strong></div>
+        <div style="display:flex; gap:6px;">
+          <input class="text-input" id="inviteTargetInput" maxlength="16" placeholder="Нік гравця..." style="flex:1" />
+          <button class="tool-btn" id="sendInviteBtn">Запросити</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Передача пікселів: доступна з Професіонала / Задрота / Адміна -->
+    <div class="side-section" id="giftSection" style="display:none;">
+      <div class="side-title">Передача пікселів</div>
+      <div class="muted">Профі: 3 пкс новачку (раз на 5с) · Задрот: 5 пкс новачку/досвідченому (раз на 5с)</div>
+      <input class="text-input" id="giftTargetInput" maxlength="16" placeholder="Нік отримувача..." />
+      <div style="display:flex; gap:6px; align-items:center;">
+        <select class="select-input" id="giftAmountSelect" style="width:92px">
+          <option value="3">3 пкс</option>
+          <option value="5">5 пкс</option>
+          <option value="10">10 пкс</option>
+        </select>
+        <button class="tool-btn" id="giftSendBtn" style="flex:1">Надіслати пікселі</button>
+      </div>
+      <div class="muted" id="giftCooldownText">Кулдаун передачі: готово</div>
+    </div>
+
+    <!-- Розвідка Задрота / Адміна (дії Адміна не потрапляють сюди) -->
+    <div class="side-section" id="sweatIntelSection" style="display:none;">
+      <div class="side-title">Розвідка гравців і союзників</div>
+      <div id="sweatIntelContent" style="display:flex; flex-direction:column; gap:8px;">
+        <div>
+          <div class="muted" style="margin-bottom:4px;"><strong>Останні пікселі гравців:</strong></div>
+          <div id="recentPixelsFeed" style="display:flex; flex-direction:column; gap:4px;"></div>
+        </div>
+        <div>
+          <div class="muted" style="margin-bottom:4px;"><strong>Останні дії союзників:</strong></div>
+          <div id="alliesActivityFeed" style="display:flex; flex-direction:column; gap:4px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Список держав: доступний усім гравцям -->
+    <div class="side-section" id="statesSection">
+      <div class="side-title">Держави та союзи</div>
+      <div id="statesList" style="display:flex; flex-direction:column; gap:6px;">
+        <div class="muted">Поки немає зареєстрованих держав</div>
+      </div>
+    </div>
+
+    <div class="status-msg" id="actionLog"></div>
+  </aside>
+
+  <div class="hint">ЛКМ — піксель · ПКМ / коліщатко — рух · Коліщатко — зум · 4320×2160</div>
+
+  <div class="minimap-box">
+    <canvas id="minimap" width="240" height="120"></canvas>
+  </div>
+
+  <div class="hud-bottom" id="paletteBar"></div>
+
+  <script>
+    const ONLINE_MODE = "broadcast";
+    const FIREBASE_DB_URL = "";
+
+    // Стабільні ключі збереження, щоб карта не скидалася при оновленні скрипта
+    const DRAW_STORAGE_KEY = "pw_draw_world_map_v1";
+    const STATS_STORAGE_KEY = "pw_stats_world_map_v1";
+
+    // Ексклюзивний адмін-акаунт
+    const ADMIN_NICK = "Joar";
+    const ADMIN_PASS = "Admin-338Fear";
+
+    const GRID_W = 4320;
+    const GRID_H = 2160;
+    const SEA_RGB = [18, 44, 71];
+    const LAND_RGB = [255, 255, 255];
+
+    const COLORS = [
+      "#FFFFFF", "#F1F3F5", "#ADB5BD", "#495057", "#212529", "#000000",
+      "#FF8787", "#FA5252", "#E03131", "#A61E4D", "#F06595", "#CC5DE8",
+      "#845EF7", "#5C7CFA", "#339AF0", "#22B8CF", "#20C997", "#51CF66",
+      "#94D82D", "#FCC419", "#FF922B", "#E8590C", "#A06A42", "#6F4E37",
+      "#1864AB", "#0B7285", "#087F5B", "#2B8A3E", "#5C940D", "#E67700",
+      "#D9480F", "#862E9C"
+    ];
+
+    const RANKS = [
+      { id: "novice", name: "Новачок", minPixels: 0, maxCharges: 20, rechargeSec: 2.5 },
+      { id: "experienced", name: "Досвідчений", minPixels: 850, maxCharges: 25, rechargeSec: 2.5 },
+      { id: "pro", name: "Професіонал", minPixels: 2700, maxCharges: 30, rechargeSec: 2.1 },
+      { id: "sweat", name: "Задрот", minPixels: 10000, maxCharges: 35, rechargeSec: 1.9 }
+    ];
+
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const minimap = document.getElementById("minimap");
+    const mctx = minimap.getContext("2d", { alpha: false });
+
+    const baseMapCanvas = document.createElement("canvas");
+    baseMapCanvas.width = GRID_W;
+    baseMapCanvas.height = GRID_H;
+    const baseCtx = baseMapCanvas.getContext("2d");
+    baseCtx.imageSmoothingEnabled = false;
+    baseCtx.fillStyle = `rgb(${SEA_RGB[0]}, ${SEA_RGB[1]}, ${SEA_RGB[2]})`;
+    baseCtx.fillRect(0, 0, GRID_W, GRID_H);
+
+    const drawCanvas = document.createElement("canvas");
+    drawCanvas.width = GRID_W;
+    drawCanvas.height = GRID_H;
+    const drawCtx = drawCanvas.getContext("2d");
+    drawCtx.imageSmoothingEnabled = false;
+
+    const historyPreviewCanvas = document.createElement("canvas");
+    historyPreviewCanvas.width = GRID_W;
+    historyPreviewCanvas.height = GRID_H;
+    const historyPreviewCtx = historyPreviewCanvas.getContext("2d");
+    historyPreviewCtx.imageSmoothingEnabled = false;
+
+    const landMask = new Uint8Array(GRID_W * GRID_H);
+    const clientId = "p_" + Math.random().toString(36).slice(2, 8);
+    const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("pixel_world_persistent_v1") : null;
+
+    let playerNick = "";
+    let isAdminAccount = false;
+    let adminDisplayedRankId = "admin";
+    let adminMenuUnlocked = false;
+    let adminBrushSize = 1;
+    let adminStealthMode = false;
+    let grantedRankByNick = {};
+    let bannedNicks = [];
+
+    const pressedKeys = new Set();
+
+    let selectedColor = COLORS[7];
+    let eyedropperMode = false;
+    let eraserMode = false;
+    let scale = 1;
+    let offsetX = 0;
+    let offsetY = 0;
+    let isPanning = false;
+    let panStartX = 0;
+    let panStartY = 0;
+    let hoverCell = null;
+    let spotlightMarker = null;
+
+    let placedCount = 0;
+    let charges = 20;
+    let rechargeProgress = 0;
+    let lastGiftAt = 0;
+
+    let statesMap = {};
+    let pendingInvites = [];
+    let pixelHistory = [];
+    let serverAuditLog = [];
+    let dailySnapshots = {};
+    let activeHistoryDate = null;
+
+    function getTodayKey() {
+      const d = new Date();
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const dd = String(d.getDate()).padStart(2, "0");
+      return `${yyyy}-${mm}-${dd}`;
+    }
+
+    function logAction(msg) {
+      document.getElementById("actionLog").textContent = msg || "";
+    }
+
+    function pushAuditEvent(text) {
+      serverAuditLog.push({ text, ts: Date.now() });
+      if (serverAuditLog.length > 200) {
+        serverAuditLog = serverAuditLog.slice(-200);
+      }
+      renderAdminPanel();
+    }
+
+    function isPlayerBanned(nick) {
+      const target = (nick || playerNick || "").toLowerCase();
+      if (!target) return false;
+      return bannedNicks.some(n => n.toLowerCase() === target);
+    }
+
+    function getCurrentRank() {
+      if (isAdminAccount) {
+        if (adminDisplayedRankId === "admin") {
+          return { id: "admin", name: "Адмін", minPixels: 0, maxCharges: 999999, rechargeSec: 0.1 };
+        }
+        const foundAdminPick = RANKS.find(r => r.id === adminDisplayedRankId);
+        return foundAdminPick || RANKS[0];
+      }
+
+      const forcedId = grantedRankByNick[playerNick];
+      if (forcedId) {
+        const forcedRank = RANKS.find(r => r.id === forcedId);
+        if (forcedRank) return forcedRank;
+      }
+
+      let current = RANKS[0];
+      for (const r of RANKS) {
+        if (placedCount >= r.minPixels) current = r;
+      }
+      return current;
+    }
+
+    function getNextRank() {
+      const rank = getCurrentRank();
+      if (isAdminAccount || rank.id === "admin") return null;
+      const idx = RANKS.findIndex(r => r.id === rank.id);
+      return idx >= 0 && idx < RANKS.length - 1 ? RANKS[idx + 1] : null;
+    }
+
+    function hasFullIntelAccess() {
+      return isAdminAccount || getCurrentRank().id === "sweat";
+    }
+
+    function updatePrivilegeVisibility() {
+      const rank = getCurrentRank();
+
+      const adminSection = document.getElementById("adminPanelSection");
+      adminSection.style.display = (isAdminAccount && adminMenuUnlocked) ? "flex" : "none";
+
+      const invitesSection = document.getElementById("invitesSection");
+      invitesSection.style.display = (pendingInvites && pendingInvites.length > 0) ? "flex" : "none";
+
+      const canCreateState = isAdminAccount || placedCount >= 850;
+      document.getElementById("createStateSection").style.display = canCreateState ? "flex" : "none";
+
+      const canGift = isAdminAccount || rank.id === "pro" || rank.id === "sweat";
+      document.getElementById("giftSection").style.display = canGift ? "flex" : "none";
+
+      document.getElementById("sweatIntelSection").style.display = hasFullIntelAccess() ? "flex" : "none";
+    }
+
+    function captureTodaySnapshot() {
+      const today = getTodayKey();
+      try {
+        dailySnapshots[today] = drawCanvas.toDataURL();
+      } catch (e) {}
+    }
+
+    function refreshHistoryDatesDropdown() {
+      const select = document.getElementById("historyDateSelect");
+      if (!select) return;
+      const dates = Object.keys(dailySnapshots).sort().reverse();
+      const today = getTodayKey();
+      if (!dates.includes(today)) dates.unshift(today);
+
+      select.innerHTML = "";
+      for (const dt of dates) {
+        const opt = document.createElement("option");
+        opt.value = dt;
+        opt.textContent = dt === today ? `${dt} (сьогодні)` : dt;
+        select.appendChild(opt);
+      }
+    }
+
+    function openHistorySnapshot(dateKey) {
+      const dataUrl = dateKey === getTodayKey() ? drawCanvas.toDataURL() : dailySnapshots[dateKey];
+      if (!dataUrl) {
+        logAction(`Немає збереженої карти за ${dateKey}.`);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        historyPreviewCtx.clearRect(0, 0, GRID_W, GRID_H);
+        historyPreviewCtx.imageSmoothingEnabled = false;
+        historyPreviewCtx.drawImage(img, 0, 0);
+        activeHistoryDate = dateKey;
+        document.getElementById("historyBanner").style.display = "flex";
+        document.getElementById("historyBannerText").textContent = `Історія карти за день: ${dateKey}`;
+        render();
+        logAction(`Відкрито вигляд карти за ${dateKey}.`);
+      };
+      img.src = dataUrl;
+    }
+
+    function exitHistorySnapshot() {
+      activeHistoryDate = null;
+      document.getElementById("historyBanner").style.display = "none";
+      render();
+      logAction("Повернуто поточний стан карти.");
+    }
+
+    function renderAdminPanel() {
+      if (!isAdminAccount) return;
+
+      document.getElementById("adminSelfRankSelect").value = adminDisplayedRankId;
+      document.getElementById("adminBrushSizeSelect").value = String(adminBrushSize);
+      const stealthBtn = document.getElementById("adminStealthBtn");
+      stealthBtn.textContent = adminStealthMode ? "Стелс: УВІМК" : "Стелс: ВИМК";
+      stealthBtn.classList.toggle("active", adminStealthMode);
+
+      const bannedBox = document.getElementById("bannedListBox");
+      bannedBox.textContent = bannedNicks.length > 0
+        ? `Забанені: ${bannedNicks.join(", ")}`
+        : "Забанені: немає";
+
+      refreshHistoryDatesDropdown();
+
+      const auditBox = document.getElementById("adminAuditFeed");
+      const recentAudit = serverAuditLog.slice(-15).reverse();
+      if (recentAudit.length === 0) {
+        auditBox.innerHTML = `<div class="muted">Подій поки немає</div>`;
+      } else {
+        auditBox.innerHTML = "";
+        for (const ev of recentAudit) {
+          const div = document.createElement("div");
+          div.className = "audit-item";
+          const sec = Math.max(0, Math.floor((Date.now() - ev.ts) / 1000));
+          div.innerHTML = `<div>${ev.text}</div><div class="muted">${sec}с тому</div>`;
+          auditBox.appendChild(div);
+        }
+      }
+    }
+
+    function applyAuthSession(nick, pass) {
+      const cleanNick = (nick || "").trim();
+      const cleanPass = pass || "";
+      if (!cleanNick || cleanPass.length < 3) {
+        document.getElementById("authError").textContent = "Введи нікнейм і пароль (мінімум 3 символи).";
+        return false;
+      }
+
+      const accounts = JSON.parse(localStorage.getItem("pw_accounts_v1") || "{}");
+
+      if (cleanNick === ADMIN_NICK) {
+        if (cleanPass !== ADMIN_PASS) {
+          document.getElementById("authError").textContent = "Невірний пароль для акаунту Joar.";
+          return false;
+        }
+        isAdminAccount = true;
+        adminDisplayedRankId = "admin";
+        adminMenuUnlocked = false;
+      } else {
+        if (accounts[cleanNick] && accounts[cleanNick] !== cleanPass) {
+          document.getElementById("authError").textContent = "Цей нікнейм вже зареєстрований з іншим паролем.";
+          return false;
+        }
+        accounts[cleanNick] = cleanPass;
+        localStorage.setItem("pw_accounts_v1", JSON.stringify(accounts));
+        isAdminAccount = false;
+        adminMenuUnlocked = false;
+      }
+
+      playerNick = cleanNick;
+      localStorage.setItem("pw_session_v1", JSON.stringify({ nick: playerNick, pass: cleanPass }));
+
+      document.getElementById("authError").textContent = "";
+      document.getElementById("authModal").style.display = "none";
+      document.getElementById("hudNick").textContent = playerNick;
+
+      if (isAdminAccount) {
+        charges = 999999;
+        logAction("Успішний вхід під акаунтом Joar. Натисни J + G, щоб відкрити панель Адміна.");
+      } else if (isPlayerBanned(playerNick)) {
+        logAction("Твій акаунт заблоковано Адміном на цьому сервері.");
+      } else {
+        logAction(`Ласкаво просимо, ${playerNick}!`);
+      }
+
+      updateHud();
+      renderInvitesList();
+      renderStatesList();
+      renderAdminPanel();
+      updatePrivilegeVisibility();
+      return true;
+    }
+
+    function openAuthModal() {
+      const savedSession = JSON.parse(localStorage.getItem("pw_session_v1") || "{}");
+      document.getElementById("authNickInput").value = savedSession.nick || "";
+      document.getElementById("authPassInput").value = "";
+      document.getElementById("authError").textContent = "";
+      document.getElementById("authModal").style.display = "flex";
+    }
+
+    function getMyAlliesSet() {
+      const set = new Set();
+      const myState = statesMap[playerNick];
+      if (myState && Array.isArray(myState.allies)) {
+        for (const a of myState.allies) set.add(a);
+      }
+      for (const [owner, st] of Object.entries(statesMap)) {
+        if (Array.isArray(st.allies) && st.allies.includes(playerNick)) {
+          set.add(owner);
+        }
+      }
+      return set;
+    }
+
+    function renderInvitesList() {
+      const box = document.getElementById("invitesList");
+      if (!pendingInvites || pendingInvites.length === 0) {
+        box.innerHTML = "";
+        updatePrivilegeVisibility();
+        return;
+      }
+
+      box.innerHTML = "";
+      for (const inv of pendingInvites) {
+        const card = document.createElement("div");
+        card.className = "invite-card";
+        card.innerHTML = `
+          <div>
+            <span class="color-dot" style="background:${inv.color}"></span>
+            <strong>${inv.stateName}</strong>
+            <div class="muted">Запрошує: ${inv.fromNick}</div>
+          </div>
+          <div class="btn-row">
+            <button class="tool-btn accept-btn" style="flex:1">Прийняти</button>
+            <button class="tool-btn decline-btn" style="flex:1">Відхилити</button>
+          </div>
+        `;
+
+        const [acceptBtn, declineBtn] = card.querySelectorAll("button");
+        acceptBtn.addEventListener("click", () => {
+          const st = statesMap[inv.fromNick];
+          if (st) {
+            if (!Array.isArray(st.members)) st.members = [inv.fromNick];
+            if (!st.members.includes(playerNick)) st.members.push(playerNick);
+          }
+          pendingInvites = pendingInvites.filter(x => x.id !== inv.id);
+          saveState();
+          renderInvitesList();
+          renderStatesList();
+          pushAuditEvent(`${playerNick} прийняв запрошення в державу "${inv.stateName}"`);
+          broadcastEvent({ type: "states_sync", statesMap, senderId: clientId });
+          logAction(`Ти прийняв запрошення в державу "${inv.stateName}"!`);
+        });
+
+        declineBtn.addEventListener("click", () => {
+          pendingInvites = pendingInvites.filter(x => x.id !== inv.id);
+          saveState();
+          renderInvitesList();
+          pushAuditEvent(`${playerNick} відхилив запрошення в державу "${inv.stateName}"`);
+          logAction(`Ти відхилив запрошення від держави "${inv.stateName}".`);
+        });
+
+        box.appendChild(card);
+      }
+
+      updatePrivilegeVisibility();
+    }
+
+    function focusOnCell(gx, gy, labelText) {
+      scale = Math.max(18, Math.min(48, scale));
+      offsetX = Math.floor(canvas.width / 2 - (gx + 0.5) * scale);
+      offsetY = Math.floor(canvas.height / 2 - (gy + 0.5) * scale);
+      spotlightMarker = { x: gx, y: gy, until: Date.now() + 6000 };
+      render();
+      if (labelText) logAction(labelText);
+    }
+
+    function formatTimeAgo(ts) {
+      const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+      if (sec < 60) return `${sec}с тому`;
+      const min = Math.floor(sec / 60);
+      return `${min}хв тому`;
+    }
+
+    function renderSweatIntel() {
+      updatePrivilegeVisibility();
+      if (!hasFullIntelAccess()) return;
+
+      const recentFeed = document.getElementById("recentPixelsFeed");
+      const alliesFeed = document.getElementById("alliesActivityFeed");
+      const alliesSet = getMyAlliesSet();
+
+      const visibleHistory = pixelHistory.filter(p => !p.isAdmin && p.nick !== ADMIN_NICK);
+      const latestAll = visibleHistory.slice(-8).reverse();
+
+      if (latestAll.length === 0) {
+        recentFeed.innerHTML = `<div class="muted">Поки немає дій гравців</div>`;
+      } else {
+        recentFeed.innerHTML = "";
+        for (const item of latestAll) {
+          const row = document.createElement("div");
+          row.className = "intel-item";
+          const actionText = item.erase ? "стер піксель" : "поставив піксель";
+          row.innerHTML = `
+            <div class="intel-row">
+              <div>
+                <span class="color-dot" style="background:${item.erase ? "#495057" : item.color}"></span>
+                <strong>${item.nick}</strong> ${actionText} <strong>(${item.x}, ${item.y})</strong>
+              </div>
+              <button class="tool-btn" data-x="${item.x}" data-y="${item.y}" data-nick="${item.nick}">Знайти</button>
+            </div>
+            <div class="muted">${formatTimeAgo(item.ts)}</div>
+          `;
+          row.querySelector("button").addEventListener("click", (e) => {
+            const x = Number(e.target.dataset.x);
+            const y = Number(e.target.dataset.y);
+            const n = e.target.dataset.nick;
+            focusOnCell(x, y, `Розвідка: ${n} поставив піксель у (${x}, ${y})`);
+          });
+          recentFeed.appendChild(row);
+        }
+      }
+
+      const allyEvents = visibleHistory.filter(p => alliesSet.has(p.nick)).slice(-8).reverse();
+      if (alliesSet.size === 0) {
+        alliesFeed.innerHTML = `<div class="muted">У тебе поки немає союзників</div>`;
+      } else if (allyEvents.length === 0) {
+        alliesFeed.innerHTML = `<div class="muted">Союзники ще не ставили пікселі</div>`;
+      } else {
+        alliesFeed.innerHTML = "";
+        for (const item of allyEvents) {
+          const row = document.createElement("div");
+          row.className = "intel-item";
+          const actionText = item.erase ? "стер піксель" : "поставив піксель";
+          row.innerHTML = `
+            <div class="intel-row">
+              <div>
+                <span class="color-dot" style="background:${item.erase ? "#495057" : item.color}"></span>
+                <strong style="color:#4ade80">${item.nick}</strong> ${actionText} <strong>(${item.x}, ${item.y})</strong>
+              </div>
+              <button class="tool-btn" data-x="${item.x}" data-y="${item.y}" data-nick="${item.nick}">До союзника</button>
+            </div>
+            <div class="muted">${formatTimeAgo(item.ts)}</div>
+          `;
+          row.querySelector("button").addEventListener("click", (e) => {
+            const x = Number(e.target.dataset.x);
+            const y = Number(e.target.dataset.y);
+            const n = e.target.dataset.nick;
+            focusOnCell(x, y, `Союзник ${n} працював у (${x}, ${y})`);
+          });
+          alliesFeed.appendChild(row);
+        }
+      }
+    }
+
+    function recordPixelHistory(entry) {
+      pixelHistory.push(entry);
+      if (pixelHistory.length > 150) {
+        pixelHistory = pixelHistory.slice(-150);
+      }
+      renderSweatIntel();
+    }
+
+    function isColorReservedByOtherState(hex) {
+      for (const [owner, st] of Object.entries(statesMap)) {
+        if (owner !== playerNick && st.color.toUpperCase() === hex.toUpperCase()) {
+          return st.name;
+        }
+      }
+      return null;
+    }
+
+    function refreshPaletteReservationUI() {
+      document.querySelectorAll(".swatch").forEach(el => {
+        const hex = el.dataset.color;
+        const ownerState = isColorReservedByOtherState(hex);
+        el.classList.toggle("reserved", Boolean(ownerState));
+        el.title = ownerState ? `${hex} — заброньовано державою "${ownerState}"` : hex;
+      });
+    }
+
+    function renderStatesList() {
+      const box = document.getElementById("statesList");
+      const entries = Object.entries(statesMap);
+      const myState = statesMap[playerNick] || null;
+      const alliesSet = getMyAlliesSet();
+
+      document.getElementById("recruitBox").style.display = myState ? "flex" : "none";
+
+      if (myState) {
+        const mCount = (myState.members || [playerNick]).length;
+        document.getElementById("myStateInfo").textContent =
+          `Лідер держави "${myState.name}" (${myState.color}) · Учасників: ${mCount} · Союзників: ${alliesSet.size}`;
+      } else {
+        document.getElementById("myStateInfo").textContent = "Держава: немає";
+      }
+
+      if (entries.length === 0) {
+        box.innerHTML = `<div class="muted">Поки немає зареєстрованих держав</div>`;
+        refreshPaletteReservationUI();
+        renderSweatIntel();
+        return;
+      }
+
+      const canProposeAlliance = isAdminAccount || getCurrentRank().id === "sweat";
+
+      box.innerHTML = "";
+      for (const [owner, st] of entries) {
+        const item = document.createElement("div");
+        item.className = "state-item";
+
+        const isAllied = alliesSet.has(owner);
+        const allianceBadge = isAllied ? ` · <span style="color:#4ade80">Союз</span>` : "";
+        const membersList = Array.isArray(st.members) && st.members.length > 0 ? st.members.join(", ") : owner;
+
+        const head = document.createElement("div");
+        head.className = "state-head";
+        head.innerHTML = `
+          <div>
+            <span class="color-dot" style="background:${st.color}"></span>
+            <strong>${st.name}</strong>${allianceBadge}
+            <div class="muted">Лідер: ${owner}</div>
+            <div class="muted">Гравці: ${membersList}</div>
+          </div>
+        `;
+
+        if (owner !== playerNick && canProposeAlliance) {
+          const btn = document.createElement("button");
+          btn.className = "tool-btn";
+          btn.textContent = isAllied ? "У союзі" : "Союз";
+          btn.disabled = isAllied;
+          btn.addEventListener("click", () => {
+            if (!statesMap[playerNick]) {
+              statesMap[playerNick] = {
+                name: document.getElementById("stateNameInput").value.trim() || ("Держава " + playerNick),
+                color: selectedColor,
+                allies: [],
+                members: [playerNick]
+              };
+            }
+            if (!Array.isArray(statesMap[playerNick].allies)) statesMap[playerNick].allies = [];
+            if (!statesMap[playerNick].allies.includes(owner)) {
+              statesMap[playerNick].allies.push(owner);
+            }
+            if (!Array.isArray(st.allies)) st.allies = [];
+            if (!st.allies.includes(playerNick)) {
+              st.allies.push(playerNick);
+            }
+
+            saveState();
+            renderStatesList();
+            pushAuditEvent(`${playerNick} уклав союз із державою "${st.name}"`);
+            broadcastEvent({ type: "states_sync", statesMap, senderId: clientId });
+            logAction(`Укладено союз із "${st.name}"!`);
+          });
+          head.appendChild(btn);
+        }
+
+        item.appendChild(head);
+        box.appendChild(item);
+      }
+
+      refreshPaletteReservationUI();
+      renderSweatIntel();
+    }
+
+    function updateHud() {
+      const rank = getCurrentRank();
+      const next = getNextRank();
+
+      if (isAdminAccount) {
+        charges = 999999;
+        if (rank.id === "admin") {
+          document.getElementById("rankName").innerHTML = `<span class="admin-badge">Адмін</span>`;
+        } else {
+          document.getElementById("rankName").textContent = rank.name;
+        }
+        document.getElementById("charges").textContent = "∞";
+        document.getElementById("timer").textContent = "";
+        document.getElementById("perkInfo").textContent = "Безкінечні пікселі · Меню Адміна: J + G";
+        document.getElementById("nextRankInfo").textContent = "Акаунт Joar: повні права активні";
+      } else {
+        if (charges > rank.maxCharges) charges = rank.maxCharges;
+        document.getElementById("rankName").textContent = rank.name;
+        document.getElementById("charges").textContent = `${charges} / ${rank.maxCharges}`;
+        document.getElementById("timer").textContent =
+          charges < rank.maxCharges ? `(+1 за ${(rank.rechargeSec - rechargeProgress).toFixed(1)}с)` : "";
+        document.getElementById("perkInfo").textContent =
+          `Відновлення: 1 пкс / ${rank.rechargeSec}с · Макс запас: ${rank.maxCharges}`;
+        document.getElementById("nextRankInfo").textContent = next
+          ? `Наступний ранг: ${next.name} (${next.minPixels} пкс)`
+          : "Максимальний рейтинг досягнуто!";
+      }
+
+      document.getElementById("placedCount").textContent = placedCount;
+      document.getElementById("createStateBtn").disabled = !isAdminAccount && placedCount < 850;
+
+      const canGift = isAdminAccount || rank.id === "pro" || rank.id === "sweat";
+      document.getElementById("giftSendBtn").disabled = !canGift;
+
+      const selectEl = document.getElementById("giftAmountSelect");
+      const opt10 = selectEl.querySelector('option[value="10"]');
+      if (opt10) opt10.disabled = !isAdminAccount;
+
+      if (isAdminAccount || rank.id === "sweat") {
+        selectEl.querySelector('option[value="5"]').disabled = false;
+      } else if (rank.id === "pro") {
+        if (selectEl.value === "5" || selectEl.value === "10") selectEl.value = "3";
+        selectEl.querySelector('option[value="5"]').disabled = true;
+      } else {
+        selectEl.value = "3";
+        selectEl.querySelector('option[value="5"]').disabled = true;
+      }
+
+      const leftGiftCd = isAdminAccount ? 0 : Math.max(0, 5 - (Date.now() - lastGiftAt) / 1000);
+      document.getElementById("giftCooldownText").textContent = !canGift
+        ? "Передача пікселів доступна з рангу Професіонал"
+        : (leftGiftCd > 0 ? `Кулдаун передачі: ${leftGiftCd.toFixed(1)}с` : "Кулдаун передачі: готово");
+
+      updatePrivilegeVisibility();
+    }
+
+    function broadcastEvent(msg) {
+      if (channel) {
+        channel.postMessage(msg);
+      }
+      if (ONLINE_MODE === "firebase" && FIREBASE_DB_URL) {
+        const cleanUrl = FIREBASE_DB_URL.replace(/\/+$/, "");
+        if (msg.type === "pixel") {
+          const p = msg.payload;
+          fetch(`${cleanUrl}/pixels/${p.x}_${p.y}.json`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(p)
+          }).catch(() => {});
+        } else if (msg.type === "states_sync") {
+          fetch(`${cleanUrl}/states.json`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(msg.statesMap)
+          }).catch(() => {});
+        } else if (msg.type === "gift_pixel") {
+          fetch(`${cleanUrl}/gifts/${msg.id}.json`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(msg.payload)
+          }).catch(() => {});
+        } else if (msg.type === "state_invite") {
+          fetch(`${cleanUrl}/invites/${msg.payload.id}.json`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(msg.payload)
+          }).catch(() => {});
+        } else if (msg.type === "admin_sync") {
+          fetch(`${cleanUrl}/admin_controls.json`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(msg.payload)
+          }).catch(() => {});
+        }
+      }
+    }
+
+    function applyRemotePixel({ x, y, color, erase, nick, ts, stealth, isAdmin, senderId }) {
+      if (senderId === clientId) return;
+      if (x < 0 || y < 0 || x >= GRID_W || y >= GRID_H) return;
+      if (erase) {
+        drawCtx.clearRect(x, y, 1, 1);
+      } else {
+        drawCtx.fillStyle = color;
+        drawCtx.fillRect(x, y, 1, 1);
+      }
+      captureTodaySnapshot();
+
+      const fromAdmin = Boolean(isAdmin || stealth || nick === ADMIN_NICK);
+      if (!fromAdmin) {
+        recordPixelHistory({
+          nick: nick || "Гравець",
+          x,
+          y,
+          color,
+          erase: Boolean(erase),
+          isAdmin: false,
+          ts: ts || Date.now()
+        });
+        pushAuditEvent(`${nick || "Гравець"} ${erase ? "стер" : "поставив"} піксель (${x}, ${y})`);
+      }
+      saveLocalDraw();
+      render();
+    }
+
+    function initOnlineSync() {
+      const statusEl = document.getElementById("onlineStatus");
+      if (channel) {
+        channel.onmessage = (ev) => {
+          const msg = ev.data;
+          if (!msg || msg.senderId === clientId) return;
+
+          if (msg.type === "pixel") {
+            applyRemotePixel(msg.payload);
+          } else if (msg.type === "states_sync") {
+            statesMap = msg.statesMap || {};
+            saveState();
+            renderStatesList();
+          } else if (msg.type === "gift_pixel") {
+            const g = msg.payload;
+            if (!g || !g.toNick) return;
+            if (g.toNick === "*" || g.toNick.toLowerCase() === playerNick.toLowerCase()) {
+              charges += Number(g.amount) || 0;
+              updateHud();
+              saveState();
+              logAction(`Отримано +${g.amount} пікселів у запас від ${g.fromNick}!`);
+            }
+          } else if (msg.type === "state_invite") {
+            const inv = msg.payload;
+            if (inv && inv.toNick && inv.toNick.toLowerCase() === playerNick.toLowerCase()) {
+              if (!pendingInvites.some(x => x.id === inv.id)) {
+                pendingInvites.push(inv);
+                saveState();
+                renderInvitesList();
+                logAction(`Нове запрошення в державу "${inv.stateName}" від ${inv.fromNick}!`);
+              }
+            }
+          } else if (msg.type === "admin_sync") {
+            const p = msg.payload || {};
+            if (Array.isArray(p.bannedNicks)) bannedNicks = p.bannedNicks;
+            if (p.grantedRankByNick && typeof p.grantedRankByNick === "object") {
+              grantedRankByNick = p.grantedRankByNick;
+            }
+            saveState();
+            updateHud();
+            renderAdminPanel();
+          }
+        };
+      }
+
+      if (ONLINE_MODE === "firebase" && FIREBASE_DB_URL) {
+        statusEl.textContent = "Онлайн-сервер активний";
+      } else {
+        statusEl.textContent = "Локальні вкладки";
+      }
+    }
+
+    function lonLatToX(lon) {
+      return ((lon + 180) / 360) * GRID_W;
+    }
+
+    function lonLatToY(lat) {
+      return ((90 - lat) / 180) * GRID_H;
+    }
+
+    function drawRingToCtx(targetCtx, ring) {
+      if (!ring || ring.length === 0) return;
+      targetCtx.moveTo(lonLatToX(ring[0][0]), lonLatToY(ring[0][1]));
+      for (let i = 1; i < ring.length; i++) {
+        const prevLon = ring[i - 1][0];
+        const currLon = ring[i][0];
+        if (Math.abs(currLon - prevLon) > 180) {
+          targetCtx.moveTo(lonLatToX(currLon), lonLatToY(ring[i][1]));
+        } else {
+          targetCtx.lineTo(lonLatToX(currLon), lonLatToY(ring[i][1]));
+        }
+      }
+      targetCtx.closePath();
+    }
+
+    function drawGeometryToCtx(targetCtx, geom) {
+      if (!geom) return;
+      if (geom.type === "Polygon") {
+        geom.coordinates.forEach(ring => drawRingToCtx(targetCtx, ring));
+      } else if (geom.type === "MultiPolygon") {
+        geom.coordinates.forEach(poly => {
+          poly.forEach(ring => drawRingToCtx(targetCtx, ring));
+        });
+      }
+    }
+
+    function applyCrispLandSeaMask(rawMaskCanvas) {
+      const rCtx = rawMaskCanvas.getContext("2d");
+      const src = rCtx.getImageData(0, 0, GRID_W, GRID_H).data;
+      const outImg = baseCtx.createImageData(GRID_W, GRID_H);
+      const dst = outImg.data;
+
+      for (let i = 0; i < GRID_W * GRID_H; i++) {
+        const p = i * 4;
+        const isLand = src[p] >= 128 ? 1 : 0;
+        landMask[i] = isLand;
+
+        if (isLand) {
+          dst[p] = LAND_RGB[0];
+          dst[p + 1] = LAND_RGB[1];
+          dst[p + 2] = LAND_RGB[2];
+          dst[p + 3] = 255;
+        } else {
+          dst[p] = SEA_RGB[0];
+          dst[p + 1] = SEA_RGB[1];
+          dst[p + 2] = SEA_RGB[2];
+          dst[p + 3] = 255;
+        }
+      }
+
+      baseCtx.putImageData(outImg, 0, 0);
+    }
+
+    async function loadRealWorldMap() {
+      const maskCanvas = document.createElement("canvas");
+      maskCanvas.width = GRID_W;
+      maskCanvas.height = GRID_H;
+      const mTmpCtx = maskCanvas.getContext("2d");
+      mTmpCtx.imageSmoothingEnabled = false;
+      mTmpCtx.fillStyle = "#000000";
+      mTmpCtx.fillRect(0, 0, GRID_W, GRID_H);
+
+      const geoJsonUrls = [
+        "https://raw.githubusercontent.com/datasets/geo-countries/master/data/countries.geojson",
+        "https://d2ad6b4ur7yvpq.cloudfront.net/naturalearth-3.3.0/ne_110m_admin_0_countries.geojson"
+      ];
+
+      for (const url of geoJsonUrls) {
+        try {
+          const res = await fetch(url);
+          if (res.ok) {
+            const json = await res.json();
+            if (json && Array.isArray(json.features) && json.features.length > 0) {
+              mTmpCtx.fillStyle = "#FFFFFF";
+              mTmpCtx.beginPath();
+              for (const feature of json.features) {
+                drawGeometryToCtx(mTmpCtx, feature.geometry);
+              }
+              mTmpCtx.fill("evenodd");
+              applyCrispLandSeaMask(maskCanvas);
+              render();
+              break;
+            }
+          }
+        } catch (err) {}
+      }
+    }
+
+    function saveLocalDraw() {
+      try {
+        localStorage.setItem(DRAW_STORAGE_KEY, drawCanvas.toDataURL());
+      } catch (e) {}
+    }
+
+    function saveState() {
+      saveLocalDraw();
+      captureTodaySnapshot();
+      try {
+        localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify({
+          placedCount,
+          charges,
+          lastGiftAt,
+          statesMap,
+          pendingInvites,
+          bannedNicks,
+          grantedRankByNick,
+          dailySnapshots,
+          pixelHistory: pixelHistory.slice(-150),
+          serverAuditLog: serverAuditLog.slice(-200)
+        }));
+      } catch (e) {}
+    }
+
+    function initState() {
+      drawCtx.clearRect(0, 0, GRID_W, GRID_H);
+
+      // Підтягуємо збережену карту з попередніх ключів, якщо основний ще порожній
+      const savedDraw =
+        localStorage.getItem(DRAW_STORAGE_KEY) ||
+        localStorage.getItem("pw_draw_4320_v5") ||
+        localStorage.getItem("pw_draw_4320_v4") ||
+        "";
+
+      if (savedDraw) {
+        const img = new Image();
+        img.onload = () => {
+          drawCtx.imageSmoothingEnabled = false;
+          drawCtx.clearRect(0, 0, GRID_W, GRID_H);
+          drawCtx.drawImage(img, 0, 0);
+          saveLocalDraw();
+          captureTodaySnapshot();
+          refreshHistoryDatesDropdown();
+          render();
+        };
+        img.src = savedDraw;
+      }
+
+      const statsRaw =
+        localStorage.getItem(STATS_STORAGE_KEY) ||
+        localStorage.getItem("pw_stats_4320_v5") ||
+        localStorage.getItem("pw_stats_4320_v4") ||
+        "{}";
+      const stats = JSON.parse(statsRaw || "{}");
+
+      if (typeof stats.placedCount === "number") placedCount = stats.placedCount;
+      const rank = getCurrentRank();
+      if (typeof stats.charges === "number") {
+        charges = Math.min(rank.maxCharges, stats.charges);
+      } else {
+        charges = rank.maxCharges;
+      }
+      if (typeof stats.lastGiftAt === "number") lastGiftAt = stats.lastGiftAt;
+      if (stats.statesMap && typeof stats.statesMap === "object") statesMap = stats.statesMap;
+      if (Array.isArray(stats.pendingInvites)) pendingInvites = stats.pendingInvites;
+      if (Array.isArray(stats.bannedNicks)) bannedNicks = stats.bannedNicks;
+      if (stats.grantedRankByNick && typeof stats.grantedRankByNick === "object") {
+        grantedRankByNick = stats.grantedRankByNick;
+      }
+      if (stats.dailySnapshots && typeof stats.dailySnapshots === "object") {
+        dailySnapshots = stats.dailySnapshots;
+      }
+      if (Array.isArray(stats.pixelHistory)) pixelHistory = stats.pixelHistory;
+      if (Array.isArray(stats.serverAuditLog)) serverAuditLog = stats.serverAuditLog;
+
+      const session = JSON.parse(localStorage.getItem("pw_session_v1") || "{}");
+      if (session.nick && session.pass) {
+        const ok = applyAuthSession(session.nick, session.pass);
+        if (!ok) openAuthModal();
+      } else {
+        openAuthModal();
+      }
+
+      saveState();
+      refreshHistoryDatesDropdown();
+      updateHud();
+      renderInvitesList();
+      renderStatesList();
+      renderAdminPanel();
+      updatePrivilegeVisibility();
+    }
+
+    function resetView() {
+      const fitScale = Math.min(
+        window.innerWidth / GRID_W,
+        (window.innerHeight - 130) / GRID_H
+      );
+      scale = Math.max(0.2, fitScale * 0.96);
+      offsetX = Math.floor((window.innerWidth - GRID_W * scale) / 2);
+      offsetY = Math.floor((window.innerHeight - GRID_H * scale) / 2);
+      render();
+    }
+
+    function resizeCanvas() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+      ctx.imageSmoothingEnabled = false;
+      render();
+    }
+
+    function screenToGrid(clientX, clientY) {
+      const gx = Math.floor((clientX - offsetX) / scale);
+      const gy = Math.floor((clientY - offsetY) / scale);
+      if (gx < 0 || gy < 0 || gx >= GRID_W || gy >= GRID_H) return null;
+      return { x: gx, y: gy };
+    }
+
+    function rgbToHex(r, g, b) {
+      return "#" + [r, g, b].map(v => v.toString(16).padStart(2, "0").toUpperCase()).join("");
+    }
+
+    function getEffectivePixelHex(gx, gy) {
+      const d = drawCtx.getImageData(gx, gy, 1, 1).data;
+      if (d[3] > 0) return rgbToHex(d[0], d[1], d[2]);
+      const b = baseCtx.getImageData(gx, gy, 1, 1).data;
+      return rgbToHex(b[0], b[1], b[2]);
+    }
+
+    function placePixel(gx, gy) {
+      if (!playerNick) {
+        openAuthModal();
+        return;
+      }
+
+      if (!isAdminAccount && isPlayerBanned(playerNick)) {
+        logAction("Твій акаунт забанений на сервері — ставити пікселі неможливо.");
+        return;
+      }
+
+      if (activeHistoryDate) {
+        logAction("Ти переглядаєш історію карти. Натисни «Повернути поточну карту», щоб малювати.");
+        return;
+      }
+
+      if (eyedropperMode) {
+        selectedColor = getEffectivePixelHex(gx, gy);
+        eyedropperMode = false;
+        document.getElementById("eyedropperBtn").classList.remove("active");
+        highlightSwatch(selectedColor);
+        render();
+        return;
+      }
+
+      const brushSize = isAdminAccount ? adminBrushSize : 1;
+      const half = Math.floor(brushSize / 2);
+      const hideFromPlayers = isAdminAccount || adminStealthMode;
+
+      if (eraserMode) {
+        const now = Date.now();
+        for (let dy = -half; dy <= half; dy++) {
+          for (let dx = -half; dx <= half; dx++) {
+            const tx = gx + dx;
+            const ty = gy + dy;
+            if (tx < 0 || ty < 0 || tx >= GRID_W || ty >= GRID_H) continue;
+            drawCtx.clearRect(tx, ty, 1, 1);
+            broadcastEvent({
+              type: "pixel",
+              payload: {
+                x: tx, y: ty, color: null, erase: true,
+                nick: playerNick, ts: now,
+                stealth: hideFromPlayers,
+                isAdmin: isAdminAccount,
+                senderId: clientId
+              }
+            });
+          }
+        }
+        if (!hideFromPlayers) {
+          recordPixelHistory({ nick: playerNick, x: gx, y: gy, color: null, erase: true, isAdmin: false, ts: now });
+          pushAuditEvent(`${playerNick} стер піксель (${gx}, ${gy})`);
+        }
+        saveState();
+        render();
+        return;
+      }
+
+      if (!isAdminAccount && charges <= 0) {
+        logAction("Немає пікселів у запасі — дочекайся відновлення.");
+        return;
+      }
+
+      const now = Date.now();
+      let placedNow = 0;
+
+      for (let dy = -half; dy <= half; dy++) {
+        for (let dx = -half; dx <= half; dx++) {
+          if (!isAdminAccount && charges <= 0) break;
+          const tx = gx + dx;
+          const ty = gy + dy;
+          if (tx < 0 || ty < 0 || tx >= GRID_W || ty >= GRID_H) continue;
+          drawCtx.fillStyle = selectedColor;
+          drawCtx.fillRect(tx, ty, 1, 1);
+          if (!isAdminAccount) charges -= 1;
+          placedCount += 1;
+          placedNow += 1;
+          broadcastEvent({
+            type: "pixel",
+            payload: {
+              x: tx, y: ty, color: selectedColor, erase: false,
+              nick: playerNick, ts: now,
+              stealth: hideFromPlayers,
+              isAdmin: isAdminAccount,
+              senderId: clientId
+            }
+          });
+        }
+      }
+
+      if (placedNow > 0 && !hideFromPlayers) {
+        recordPixelHistory({ nick: playerNick, x: gx, y: gy, color: selectedColor, erase: false, isAdmin: false, ts: now });
+        pushAuditEvent(`${playerNick} поставив піксель (${gx}, ${gy})${placedNow > 1 ? ` ×${placedNow}` : ""}`);
+      }
+
+      updateHud();
+      renderStatesList();
+      saveState();
+      render();
+    }
+
+    function renderMinimap() {
+      mctx.imageSmoothingEnabled = false;
+      mctx.drawImage(baseMapCanvas, 0, 0, GRID_W, GRID_H, 0, 0, minimap.width, minimap.height);
+      const topLayer = activeHistoryDate ? historyPreviewCanvas : drawCanvas;
+      mctx.drawImage(topLayer, 0, 0, GRID_W, GRID_H, 0, 0, minimap.width, minimap.height);
+
+      const vx = (-offsetX / scale) * (minimap.width / GRID_W);
+      const vy = (-offsetY / scale) * (minimap.height / GRID_H);
+      const vw = (canvas.width / scale) * (minimap.width / GRID_W);
+      const vh = (canvas.height / scale) * (minimap.height / GRID_H);
+
+      mctx.strokeStyle = "#56cfe1";
+      mctx.lineWidth = 1.5;
+      mctx.strokeRect(vx, vy, vw, vh);
+    }
+
+    function render() {
+      ctx.imageSmoothingEnabled = false;
+      ctx.fillStyle = "#07111b";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.drawImage(
+        baseMapCanvas,
+        0, 0, GRID_W, GRID_H,
+        Math.round(offsetX), Math.round(offsetY),
+        Math.round(GRID_W * scale), Math.round(GRID_H * scale)
+      );
+
+      const topLayer = activeHistoryDate ? historyPreviewCanvas : drawCanvas;
+      ctx.drawImage(
+        topLayer,
+        0, 0, GRID_W, GRID_H,
+        Math.round(offsetX), Math.round(offsetY),
+        Math.round(GRID_W * scale), Math.round(GRID_H * scale)
+      );
+
+      if (scale >= 12) {
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.16)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let x = 0; x <= GRID_W; x++) {
+          const sx = Math.floor(offsetX + x * scale) + 0.5;
+          ctx.moveTo(sx, offsetY);
+          ctx.lineTo(sx, offsetY + GRID_H * scale);
+        }
+        for (let y = 0; y <= GRID_H; y++) {
+          const sy = Math.floor(offsetY + y * scale) + 0.5;
+          ctx.moveTo(offsetX, sy);
+          ctx.lineTo(offsetX + GRID_W * scale, sy);
+        }
+        ctx.stroke();
+      }
+
+      if (spotlightMarker && Date.now() < spotlightMarker.until) {
+        const mx = Math.floor(offsetX + spotlightMarker.x * scale);
+        const my = Math.floor(offsetY + spotlightMarker.y * scale);
+        ctx.strokeStyle = "#4ade80";
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(mx - 4, my - 4, Math.max(8, scale + 8), Math.max(8, scale + 8));
+      }
+
+      if (hoverCell) {
+        const bSize = isAdminAccount ? adminBrushSize : 1;
+        const half = Math.floor(bSize / 2);
+        const hx = Math.floor(offsetX + (hoverCell.x - half) * scale);
+        const hy = Math.floor(offsetY + (hoverCell.y - half) * scale);
+        ctx.strokeStyle = "#ffbe0b";
+        ctx.lineWidth = Math.max(1.5, Math.min(3, scale * 0.22));
+        ctx.strokeRect(hx, hy, Math.max(1, scale * bSize), Math.max(1, scale * bSize));
+      }
+
+      renderMinimap();
+    }
+
+    function highlightSwatch(hex) {
+      document.querySelectorAll(".swatch").forEach(el => {
+        el.classList.toggle("active", !eraserMode && el.dataset.color === hex);
+      });
+    }
+
+    function buildPalette() {
+      const bar = document.getElementById("paletteBar");
+      COLORS.forEach(hex => {
+        const btn = document.createElement("button");
+        btn.className = "swatch";
+        btn.style.background = hex;
+        btn.dataset.color = hex;
+        btn.title = hex;
+        btn.addEventListener("click", () => {
+          const reservedBy = isColorReservedByOtherState(hex);
+          if (reservedBy && !isAdminAccount) {
+            logAction(`Колір ${hex} заброньований державою "${reservedBy}".`);
+            return;
+          }
+          selectedColor = hex;
+          eraserMode = false;
+          eyedropperMode = false;
+          document.getElementById("eraserBtn").classList.remove("active");
+          document.getElementById("eyedropperBtn").classList.remove("active");
+          highlightSwatch(hex);
+        });
+        bar.appendChild(btn);
+      });
+
+      const eraserBtn = document.createElement("button");
+      eraserBtn.className = "tool-btn";
+      eraserBtn.id = "eraserBtn";
+      eraserBtn.textContent = "Гумка";
+      eraserBtn.addEventListener("click", () => {
+        eraserMode = !eraserMode;
+        eyedropperMode = false;
+        document.getElementById("eyedropperBtn").classList.remove("active");
+        eraserBtn.classList.toggle("active", eraserMode);
+        highlightSwatch(selectedColor);
+      });
+      bar.appendChild(eraserBtn);
+
+      const pickerBtn = document.createElement("button");
+      pickerBtn.className = "tool-btn";
+      pickerBtn.id = "eyedropperBtn";
+      pickerBtn.textContent = "Піпетка";
+      pickerBtn.addEventListener("click", () => {
+        eyedropperMode = !eyedropperMode;
+        eraserMode = false;
+        document.getElementById("eraserBtn").classList.remove("active");
+        pickerBtn.classList.toggle("active", eyedropperMode);
+      });
+      bar.appendChild(pickerBtn);
+
+      highlightSwatch(selectedColor);
+      refreshPaletteReservationUI();
+    }
+
+    window.addEventListener("keydown", (e) => {
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+
+      const k = (e.key || "").toLowerCase();
+      pressedKeys.add(k);
+
+      if (pressedKeys.has("j") && pressedKeys.has("g")) {
+        pressedKeys.clear();
+        if (isAdminAccount) {
+          adminMenuUnlocked = !adminMenuUnlocked;
+          document.getElementById("sidePanel").style.display = "flex";
+          updatePrivilegeVisibility();
+          renderAdminPanel();
+          logAction(adminMenuUnlocked ? "Панель Адміна відкрита (J + G)." : "Панель Адміна прихована (J + G).");
+        }
+      }
+    });
+
+    window.addEventListener("keyup", (e) => {
+      pressedKeys.delete((e.key || "").toLowerCase());
+    });
+
+    document.getElementById("authSubmitBtn").addEventListener("click", () => {
+      const n = document.getElementById("authNickInput").value;
+      const p = document.getElementById("authPassInput").value;
+      applyAuthSession(n, p);
+    });
+
+    document.getElementById("reauthBtn").addEventListener("click", openAuthModal);
+
+    document.getElementById("adminApplySelfRankBtn").addEventListener("click", () => {
+      if (!isAdminAccount) return;
+      adminDisplayedRankId = document.getElementById("adminSelfRankSelect").value;
+      updateHud();
+      renderStatesList();
+      renderSweatIntel();
+      logAction(`Адмін: встановлено звання "${getCurrentRank().name}".`);
+    });
+
+    document.getElementById("adminBrushSizeSelect").addEventListener("change", (e) => {
+      if (!isAdminAccount) return;
+      adminBrushSize = Number(e.target.value) || 1;
+      render();
+      logAction(`Адмін: розмір пензля ${adminBrushSize}×${adminBrushSize}.`);
+    });
+
+    document.getElementById("adminStealthBtn").addEventListener("click", () => {
+      if (!isAdminAccount) return;
+      adminStealthMode = !adminStealthMode;
+      renderAdminPanel();
+      logAction(adminStealthMode ? "Стелс увімкнено." : "Стелс вимкнено (дії Адміна все одно приховані від розвідки гравців).");
+    });
+
+    document.getElementById("adminTpBtn").addEventListener("click", () => {
+      if (!isAdminAccount) return;
+      const tx = Math.max(0, Math.min(GRID_W - 1, Number(document.getElementById("adminTpX").value) || 0));
+      const ty = Math.max(0, Math.min(GRID_H - 1, Number(document.getElementById("adminTpY").value) || 0));
+      focusOnCell(tx, ty, `Адмін телепортувався до (${tx}, ${ty})`);
+    });
+
+    document.getElementById("adminGrantRankBtn").addEventListener("click", () => {
+      if (!isAdminAccount) return;
+      const target = document.getElementById("adminGrantNickInput").value.trim();
+      const rankId = document.getElementById("adminGrantRankSelect").value;
+      if (!target) {
+        logAction("Введи нік гравця, якому видати звання.");
+        return;
+      }
+      grantedRankByNick[target] = rankId;
+      const rName = (RANKS.find(r => r.id === rankId) || RANKS[0]).name;
+      saveState();
+      pushAuditEvent(`Адмін видав гравцю ${target} звання "${rName}"`);
+      broadcastEvent({
+        type: "admin_sync",
+        senderId: clientId,
+        payload: { bannedNicks, grantedRankByNick }
+      });
+      logAction(`Гравцю ${target} видано звання "${rName}".`);
+    });
+
+    document.getElementById("adminBanBtn").addEventListener("click", () => {
+      if (!isAdminAccount) return;
+      const target = document.getElementById("adminBanNickInput").value.trim();
+      if (!target || target === ADMIN_NICK) {
+        logAction("Вкажи нік гравця для бану.");
+        return;
+      }
+      if (!bannedNicks.includes(target)) bannedNicks.push(target);
+      saveState();
+      renderAdminPanel();
+      pushAuditEvent(`Адмін забанив гравця ${target}`);
+      broadcastEvent({
+        type: "admin_sync",
+        senderId: clientId,
+        payload: { bannedNicks, grantedRankByNick }
+      });
+      logAction(`Гравець ${target} забанений на сервері.`);
+    });
+
+    document.getElementById("adminUnbanBtn").addEventListener("click", () => {
+      if (!isAdminAccount) return;
+      const target = document.getElementById("adminBanNickInput").value.trim();
+      if (!target) return;
+      bannedNicks = bannedNicks.filter(n => n.toLowerCase() !== target.toLowerCase());
+      saveState();
+      renderAdminPanel();
+      pushAuditEvent(`Адмін зняв бан з гравця ${target}`);
+      broadcastEvent({
+        type: "admin_sync",
+        senderId: clientId,
+        payload: { bannedNicks, grantedRankByNick }
+      });
+      logAction(`З гравця ${target} знято бан.`);
+    });
+
+    document.getElementById("adminDeleteStateBtn").addEventListener("click", () => {
+      if (!isAdminAccount) return;
+      const leader = document.getElementById("adminDeleteStateLeaderInput").value.trim();
+      if (!leader || !statesMap[leader]) {
+        logAction("Державу з таким лідером не знайдено.");
+        return;
+      }
+      const removedName = statesMap[leader].name;
+      delete statesMap[leader];
+      saveState();
+      renderStatesList();
+      pushAuditEvent(`Адмін видалив державу "${removedName}" (лідер ${leader})`);
+      broadcastEvent({ type: "states_sync", statesMap, senderId: clientId });
+      logAction(`Державу "${removedName}" видалено.`);
+    });
+
+    document.getElementById("adminBonusAllBtn").addEventListener("click", () => {
+      if (!isAdminAccount) return;
+      broadcastEvent({
+        type: "gift_pixel",
+        id: "bonus_" + Date.now(),
+        senderId: clientId,
+        payload: {
+          fromNick: `Адмін ${playerNick}`,
+          toNick: "*",
+          amount: 10
+        }
+      });
+      pushAuditEvent(`Адмін відправив усім гравцям бонус +10 пікселів`);
+      logAction("Бонус +10 пікселів надіслано всім гравцям!");
+    });
+
+    document.getElementById("adminClearLogBtn").addEventListener("click", () => {
+      if (!isAdminAccount) return;
+      serverAuditLog = [];
+      saveState();
+      renderAdminPanel();
+      logAction("Лог подій сервера очищено.");
+    });
+
+    document.getElementById("viewHistoryDayBtn").addEventListener("click", () => {
+      const dt = document.getElementById("historyDateSelect").value;
+      if (dt) openHistorySnapshot(dt);
+    });
+
+    document.getElementById("adminSaveSnapshotBtn").addEventListener("click", () => {
+      if (!isAdminAccount) return;
+      captureTodaySnapshot();
+      saveState();
+      refreshHistoryDatesDropdown();
+      logAction(`Збережено знімок карти за ${getTodayKey()}.`);
+    });
+
+    document.getElementById("exitHistoryViewBtn").addEventListener("click", exitHistorySnapshot);
+
+    document.getElementById("createStateBtn").addEventListener("click", () => {
+      if (!isAdminAccount && isPlayerBanned(playerNick)) {
+        logAction("Твій акаунт заблоковано.");
+        return;
+      }
+      if (!isAdminAccount && placedCount < 850) {
+        logAction("Потрібно мінімум 850 поставлених пікселів для створення держави.");
+        return;
+      }
+      const stName = document.getElementById("stateNameInput").value.trim();
+      if (!stName) {
+        logAction("Введи назву держави.");
+        return;
+      }
+      const reservedBy = isColorReservedByOtherState(selectedColor);
+      if (reservedBy && !isAdminAccount) {
+        logAction(`Цей колір уже зайнятий державою "${reservedBy}". Обери інший!`);
+        return;
+      }
+
+      const prevState = statesMap[playerNick] || {};
+      const baseMembers = Array.isArray(prevState.members) && prevState.members.length > 0
+        ? prevState.members
+        : [playerNick];
+
+      statesMap[playerNick] = {
+        name: stName,
+        color: selectedColor,
+        allies: prevState.allies || [],
+        members: baseMembers
+      };
+      saveState();
+      renderStatesList();
+      pushAuditEvent(`${playerNick} створив державу "${stName}" (${selectedColor})`);
+      broadcastEvent({ type: "states_sync", statesMap, senderId: clientId });
+      logAction(`Створено державу "${stName}" та заброньовано колір ${selectedColor}!`);
+    });
+
+    document.getElementById("sendInviteBtn").addEventListener("click", () => {
+      const myState = statesMap[playerNick];
+      if (!myState) {
+        logAction("Спочатку створи державу.");
+        return;
+      }
+      const targetNick = document.getElementById("inviteTargetInput").value.trim();
+      if (!targetNick) {
+        logAction("Введи нік гравця для запрошення.");
+        return;
+      }
+      if (targetNick === playerNick) {
+        logAction("Ти вже є лідером цієї держави.");
+        return;
+      }
+
+      const invitePayload = {
+        id: "inv_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+        fromNick: playerNick,
+        toNick: targetNick,
+        stateName: myState.name,
+        color: myState.color
+      };
+
+      broadcastEvent({
+        type: "state_invite",
+        senderId: clientId,
+        payload: invitePayload
+      });
+
+      document.getElementById("inviteTargetInput").value = "";
+      pushAuditEvent(`${playerNick} запросив ${targetNick} у державу "${myState.name}"`);
+      logAction(`Запрошення в державу "${myState.name}" надіслано гравцю ${targetNick}.`);
+    });
+
+    document.getElementById("giftSendBtn").addEventListener("click", () => {
+      const rank = getCurrentRank();
+      const canGift = isAdminAccount || rank.id === "pro" || rank.id === "sweat";
+      if (!canGift) {
+        logAction("Передавати пікселі можна з рангу Професіонал.");
+        return;
+      }
+
+      const now = Date.now();
+      if (!isAdminAccount && now - lastGiftAt < 5000) {
+        logAction("Зачекай завершення 5-секундного кулдауну передачі.");
+        return;
+      }
+
+      const targetNick = document.getElementById("giftTargetInput").value.trim();
+      if (!targetNick) {
+        logAction("Введи нік гравця, якому хочеш передати пікселі.");
+        return;
+      }
+
+      const requestedAmount = Number(document.getElementById("giftAmountSelect").value);
+      const allowedAmount = isAdminAccount
+        ? requestedAmount
+        : (rank.id === "sweat" ? Math.min(5, requestedAmount) : Math.min(3, requestedAmount));
+
+      if (allowedAmount <= 0 || (!isAdminAccount && charges < allowedAmount)) {
+        logAction(`Недостатньо пікселів у запасі (потрібно ${allowedAmount}).`);
+        return;
+      }
+
+      if (!isAdminAccount) charges -= allowedAmount;
+      lastGiftAt = now;
+
+      broadcastEvent({
+        type: "gift_pixel",
+        id: "g_" + now + "_" + Math.random().toString(36).slice(2, 6),
+        senderId: clientId,
+        payload: {
+          fromNick: playerNick,
+          toNick: targetNick,
+          amount: allowedAmount
+        }
+      });
+
+      updateHud();
+      saveState();
+      pushAuditEvent(`${playerNick} передав +${allowedAmount} пкс гравцю ${targetNick}`);
+      logAction(`Передано +${allowedAmount} пікселів гравцю ${targetNick}.`);
+    });
+
+    document.getElementById("toggleSideBtn").addEventListener("click", () => {
+      const sp = document.getElementById("sidePanel");
+      sp.style.display = sp.style.display === "none" ? "flex" : "none";
+    });
+
+    canvas.addEventListener("contextmenu", e => e.preventDefault());
+
+    canvas.addEventListener("mousedown", e => {
+      if (e.button === 2 || e.button === 1) {
+        isPanning = true;
+        panStartX = e.clientX - offsetX;
+        panStartY = e.clientY - offsetY;
+        return;
+      }
+      if (e.button === 0) {
+        const cell = screenToGrid(e.clientX, e.clientY);
+        if (cell) placePixel(cell.x, cell.y);
+      }
+    });
+
+    window.addEventListener("mousemove", e => {
+      if (isPanning) {
+        offsetX = e.clientX - panStartX;
+        offsetY = e.clientY - panStartY;
+        render();
+        return;
+      }
+      hoverCell = screenToGrid(e.clientX, e.clientY);
+      document.getElementById("coords").textContent = hoverCell ? `${hoverCell.x}, ${hoverCell.y}` : "—";
+      render();
+    });
+
+    window.addEventListener("mouseup", () => {
+      isPanning = false;
+    });
+
+    function zoomAt(clientX, clientY, factor) {
+      const gx = (clientX - offsetX) / scale;
+      const gy = (clientY - offsetY) / scale;
+      scale = Math.max(0.2, Math.min(120, scale * factor));
+      offsetX = clientX - gx * scale;
+      offsetY = clientY - gy * scale;
+      render();
+    }
+
+    canvas.addEventListener("wheel", e => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.28 : 1 / 1.28;
+      zoomAt(e.clientX, e.clientY, factor);
+    }, { passive: false });
+
+    minimap.addEventListener("click", e => {
+      const rect = minimap.getBoundingClientRect();
+      const mx = ((e.clientX - rect.left) / rect.width) * GRID_W;
+      const my = ((e.clientY - rect.top) / rect.height) * GRID_H;
+      if (scale < 10) scale = 14;
+      offsetX = canvas.width / 2 - mx * scale;
+      offsetY = canvas.height / 2 - my * scale;
+      render();
+    });
+
+    document.getElementById("zoomInBtn").addEventListener("click", () => {
+      zoomAt(canvas.width / 2, canvas.height / 2, 1.4);
+    });
+    document.getElementById("zoomOutBtn").addEventListener("click", () => {
+      zoomAt(canvas.width / 2, canvas.height / 2, 1 / 1.4);
+    });
+    document.getElementById("resetViewBtn").addEventListener("click", resetView);
+
+    setInterval(() => {
+      if (!isAdminAccount) {
+        const rank = getCurrentRank();
+        if (charges < rank.maxCharges) {
+          rechargeProgress += 0.1;
+          if (rechargeProgress >= rank.rechargeSec) {
+            rechargeProgress = 0;
+            charges += 1;
+            saveState();
+          }
+        } else {
+          rechargeProgress = 0;
+        }
+      }
+      updateHud();
+      if (hasFullIntelAccess()) {
+        renderSweatIntel();
+      }
+    }, 100);
+
+    window.addEventListener("resize", resizeCanvas);
+    buildPalette();
+    initState();
+    resizeCanvas();
+    resetView();
+    initOnlineSync();
+    loadRealWorldMap();
+  </script>
+</body>
+</html>
