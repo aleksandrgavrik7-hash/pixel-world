@@ -2294,77 +2294,185 @@
 (() => {
   const OWNER_NICKS = new Set(["fredsave7", "joar"]);
   const ADMIN_PASS_FALLBACK = "Admin-338Fear";
+  const DB = "https://pixel-world-8cb3c-default-rtdb.europe-west1.firebasedatabase.app";
 
-  function getMapSize() {
-    return {
-      w: typeof GRID_W === "number" ? GRID_W : 4320,
-      h: typeof GRID_H === "number" ? GRID_H : 2160
-    };
-  }
+  const W = typeof GRID_W === "number" ? GRID_W : 4320;
+  const H = typeof GRID_H === "number" ? GRID_H : 2160;
+
+  // 1. Перевіряємо / підключаємо три головні змінні камери
+  if (typeof scale === "undefined") window.scale = 1;
+  if (typeof offsetX === "undefined") window.offsetX = 0;
+  if (typeof offsetY === "undefined") window.offsetY = 0;
 
   function redrawAll() {
     if (typeof render === "function") render();
     if (typeof renderMinimap === "function") renderMinimap();
   }
 
-  function applyScaleAround(clientX, clientY, newScale) {
-    if (typeof scale === "undefined" || typeof offsetX === "undefined" || typeof offsetY === "undefined") return;
-    const minS = 0.08;
-    const maxS = 160;
-    const clamped = Math.max(minS, Math.min(maxS, newScale));
+  // 2. Початкове масштабування та кнопка «Вся карта»
+  function fitMapToScreen() {
+    const cvs = document.getElementById("canvas");
+    const cw = cvs ? (cvs.width || window.innerWidth) : window.innerWidth;
+    const ch = cvs ? (cvs.height || window.innerHeight) : window.innerHeight;
+
+    const ratioX = cw / W;
+    const ratioY = ch / H;
+    const fit = Math.min(ratioX, ratioY);
+
+    scale = Math.max(0.25, Math.min(60, fit * 0.96));
+    offsetX = Math.floor((cw - W * scale) / 2);
+    offsetY = Math.floor((ch - H * scale) / 2);
+
+    redrawAll();
+  }
+
+  // 3. Збільшення / зменшення з фокусом на точку курсора (або центр)
+  function zoomStepAt(clientX, clientY, factor) {
+    const prevScale = scale;
+    const newScale = Math.max(0.25, Math.min(60, prevScale * factor));
+    if (newScale === prevScale) return;
 
     const cx = typeof clientX === "number" ? clientX : (window.innerWidth / 2);
     const cy = typeof clientY === "number" ? clientY : (window.innerHeight / 2);
 
-    const gx = (cx - offsetX) / scale;
-    const gy = (cy - offsetY) / scale;
-
-    scale = clamped;
-    offsetX = cx - gx * scale;
-    offsetY = cy - gy * scale;
+    offsetX = cx - (cx - offsetX) * (newScale / prevScale);
+    offsetY = cy - (cy - offsetY) * (newScale / prevScale);
+    scale = newScale;
 
     redrawAll();
   }
 
-  function fitWholeMap() {
-    if (typeof scale === "undefined" || typeof offsetX === "undefined" || typeof offsetY === "undefined") return;
-    const { w, h } = getMapSize();
-    const availW = Math.max(200, window.innerWidth - 24);
-    const availH = Math.max(200, window.innerHeight - 150);
-    const fit = Math.min(availW / w, availH / h);
-    scale = Math.max(0.08, Math.min(10, fit * 0.96));
-    offsetX = Math.round((window.innerWidth - w * scale) / 2);
-    offsetY = Math.round((window.innerHeight - h * scale) / 2);
-    redrawAll();
+  // 5. Перетворення координат екрана у координати сітки 0..W-1, 0..H-1
+  function screenToGridFixed(clientX, clientY) {
+    const gx = Math.floor((clientX - offsetX) / scale);
+    const gy = Math.floor((clientY - offsetY) / scale);
+    if (gx < 0 || gy < 0 || gx >= W || gy >= H) return null;
+    return { x: gx, y: gy };
   }
 
-  function centerOnGrid(gx, gy, targetScale) {
-    if (typeof scale === "undefined" || typeof offsetX === "undefined" || typeof offsetY === "undefined") return;
-    const { w, h } = getMapSize();
-    const x = Math.max(0, Math.min(w - 1, Number(gx) || Math.floor(w / 2)));
-    const y = Math.max(0, Math.min(h - 1, Number(gy) || Math.floor(h / 2)));
-    if (typeof targetScale === "number") {
-      scale = Math.max(0.08, Math.min(160, targetScale));
-    }
-    offsetX = Math.round(window.innerWidth / 2 - (x + 0.5) * scale);
-    offsetY = Math.round(window.innerHeight / 2 - (y + 0.5) * scale);
-    if (typeof spotlightMarker !== "undefined") {
-      spotlightMarker = { x, y, until: Date.now() + 6000 };
-    }
-    redrawAll();
-  }
-
+  window.fitMapToScreen = fitMapToScreen;
+  window.resetView = fitMapToScreen;
   window.zoomAt = function(clientX, clientY, factor) {
-    const cur = typeof scale === "number" ? scale : 1;
-    applyScaleAround(clientX, clientY, cur * factor);
+    zoomStepAt(clientX, clientY, factor);
   };
-  window.resetView = fitWholeMap;
-  window.focusOnCell = function(gx, gy, labelText) {
-    const cur = typeof scale === "number" ? scale : 1;
-    centerOnGrid(gx, gy, Math.max(16, Math.min(48, cur)));
-    if (labelText && typeof logAction === "function") logAction(labelText);
+  window.screenToGrid = screenToGridFixed;
+
+  // 4. Надійний рендер на canvas із вимкненим згладжуванням і сіткою при scale >= 8
+  window.render = function() {
+    const cvs = document.getElementById("canvas");
+    if (!cvs) return;
+    const c = cvs.getContext("2d", { alpha: false });
+    if (!c) return;
+
+    c.imageSmoothingEnabled = false;
+    c.fillStyle = "#07111b";
+    c.fillRect(0, 0, cvs.width, cvs.height);
+
+    if (typeof baseMapCanvas !== "undefined" && baseMapCanvas) {
+      c.drawImage(baseMapCanvas, 0, 0, W, H, offsetX, offsetY, W * scale, H * scale);
+    }
+
+    const topLayer = (typeof activeHistoryDate !== "undefined" && activeHistoryDate && typeof historyPreviewCanvas !== "undefined")
+      ? historyPreviewCanvas
+      : ((typeof drawCanvas !== "undefined") ? drawCanvas : null);
+
+    if (topLayer) {
+      c.drawImage(topLayer, 0, 0, W, H, offsetX, offsetY, W * scale, H * scale);
+    }
+
+    if (scale >= 8) {
+      c.strokeStyle = "rgba(0, 0, 0, 0.18)";
+      c.lineWidth = 1;
+      c.beginPath();
+
+      const startX = Math.max(0, Math.floor(-offsetX / scale));
+      const endX = Math.min(W, Math.ceil((cvs.width - offsetX) / scale));
+      const startY = Math.max(0, Math.floor(-offsetY / scale));
+      const endY = Math.min(H, Math.ceil((cvs.height - offsetY) / scale));
+
+      for (let x = startX; x <= endX; x++) {
+        const sx = Math.floor(offsetX + x * scale) + 0.5;
+        c.moveTo(sx, Math.max(0, offsetY));
+        c.lineTo(sx, Math.min(cvs.height, offsetY + H * scale));
+      }
+      for (let y = startY; y <= endY; y++) {
+        const sy = Math.floor(offsetY + y * scale) + 0.5;
+        c.moveTo(Math.max(0, offsetX), sy);
+        c.lineTo(Math.min(cvs.width, offsetX + W * scale), sy);
+      }
+      c.stroke();
+    }
+
+    if (typeof spotlightMarker !== "undefined" && spotlightMarker && Date.now() < spotlightMarker.until) {
+      const mx = Math.floor(offsetX + spotlightMarker.x * scale);
+      const my = Math.floor(offsetY + spotlightMarker.y * scale);
+      c.strokeStyle = "#4ade80";
+      c.lineWidth = 2.5;
+      c.strokeRect(mx - 4, my - 4, Math.max(8, scale + 8), Math.max(8, scale + 8));
+    }
+
+    if (typeof hoverCell !== "undefined" && hoverCell) {
+      const bSize = (typeof isAdminAccount !== "undefined" && isAdminAccount && typeof adminBrushSize === "number")
+        ? adminBrushSize
+        : 1;
+      const half = Math.floor(bSize / 2);
+      const hx = Math.floor(offsetX + (hoverCell.x - half) * scale);
+      const hy = Math.floor(offsetY + (hoverCell.y - half) * scale);
+      c.strokeStyle = "#ffbe0b";
+      c.lineWidth = Math.max(1.5, Math.min(3, scale * 0.22));
+      c.strokeRect(hx, hy, Math.max(1, scale * bSize), Math.max(1, scale * bSize));
+    }
+
+    if (typeof renderMinimap === "function") renderMinimap();
   };
 
+  // Прив'язка кнопок +, -, «Вся карта» та коліщатка миші (1.25 / 0.8)
+  function bindCameraEvents() {
+    const cvs = document.getElementById("canvas");
+    const zoomInBtn = document.getElementById("zoomInBtn");
+    const zoomOutBtn = document.getElementById("zoomOutBtn");
+    const resetViewBtn = document.getElementById("resetViewBtn");
+
+    if (cvs && !cvs.dataset.camWheelBound) {
+      cvs.dataset.camWheelBound = "1";
+      cvs.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        const factor = e.deltaY < 0 ? 1.25 : 0.8;
+        zoomStepAt(e.clientX, e.clientY, factor);
+      }, { passive: false, capture: true });
+    }
+
+    if (zoomInBtn && !zoomInBtn.dataset.camBound) {
+      zoomInBtn.dataset.camBound = "1";
+      zoomInBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        zoomStepAt(window.innerWidth / 2, window.innerHeight / 2, 1.25);
+      }, true);
+    }
+
+    if (zoomOutBtn && !zoomOutBtn.dataset.camBound) {
+      zoomOutBtn.dataset.camBound = "1";
+      zoomOutBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        zoomStepAt(window.innerWidth / 2, window.innerHeight / 2, 0.8);
+      }, true);
+    }
+
+    if (resetViewBtn && !resetViewBtn.dataset.camBound) {
+      resetViewBtn.dataset.camBound = "1";
+      resetViewBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        fitMapToScreen();
+      }, true);
+    }
+  }
+
+  // Клавіша P тільки для Fredsave7 / Joar (без J+G)
   function getActiveNick() {
     if (typeof playerNick === "string" && playerNick.trim() && playerNick.trim() !== "—") {
       return playerNick.trim();
@@ -2373,32 +2481,21 @@
     if (hudNick && hudNick.textContent && hudNick.textContent.trim() && hudNick.textContent.trim() !== "—") {
       return hudNick.textContent.trim();
     }
-    const authInput = document.getElementById("authNickInput");
-    if (authInput && authInput.value && authInput.value.trim()) {
-      return authInput.value.trim();
-    }
     try {
       const sess = JSON.parse(localStorage.getItem("pw_session_v1") || "{}");
-      if (sess && typeof sess.nick === "string" && sess.nick.trim()) {
-        return sess.nick.trim();
-      }
+      if (sess && typeof sess.nick === "string" && sess.nick.trim()) return sess.nick.trim();
     } catch (e) {}
     return "";
   }
 
-  function isAuthorizedOwner() {
+  function isOwner() {
     const nick = getActiveNick().toLowerCase();
-    if (OWNER_NICKS.has(nick)) return true;
-    if (typeof isAdminAccount !== "undefined" && Boolean(isAdminAccount)) {
-      return OWNER_NICKS.has(nick) || nick === "joar";
-    }
-    return false;
+    return OWNER_NICKS.has(nick);
   }
 
-  function promoteOwnerSession() {
-    if (!isAuthorizedOwner()) return false;
+  function promoteOwner() {
+    if (!isOwner()) return false;
     const nick = getActiveNick() || "Fredsave7";
-
     if (typeof playerNick !== "undefined") playerNick = nick;
     if (typeof isAdminAccount !== "undefined") isAdminAccount = true;
     if (typeof charges !== "undefined") charges = 999999;
@@ -2412,266 +2509,153 @@
     }
 
     try {
-      const prevSess = JSON.parse(localStorage.getItem("pw_session_v1") || "{}");
+      const prev = JSON.parse(localStorage.getItem("pw_session_v1") || "{}");
       localStorage.setItem("pw_session_v1", JSON.stringify({
         nick,
-        pass: prevSess.pass || ADMIN_PASS_FALLBACK
+        pass: prev.pass || ADMIN_PASS_FALLBACK
       }));
     } catch (e) {}
-
     return true;
   }
 
-  function syncAdminDomState(forceOpenState) {
-    const allowed = isAuthorizedOwner();
-    const adminSection = document.getElementById("adminPanelSection");
+  function toggleAdminByP() {
+    if (!isOwner()) return;
+    promoteOwner();
+
+    if (typeof adminMenuUnlocked !== "undefined") {
+      adminMenuUnlocked = !Boolean(adminMenuUnlocked);
+    }
+    const unlocked = (typeof adminMenuUnlocked !== "undefined") ? Boolean(adminMenuUnlocked) : true;
+
     const sidePanel = document.getElementById("sidePanel");
+    if (sidePanel && unlocked) sidePanel.style.display = "flex";
 
-    if (!allowed) {
-      if (typeof isAdminAccount !== "undefined") isAdminAccount = false;
-      if (typeof adminMenuUnlocked !== "undefined") adminMenuUnlocked = false;
-      if (adminSection) adminSection.style.display = "none";
-      return;
-    }
-
-    promoteOwnerSession();
-
-    if (typeof forceOpenState === "boolean") {
-      if (typeof adminMenuUnlocked !== "undefined") adminMenuUnlocked = forceOpenState;
-    }
-
-    const isOpen = (typeof adminMenuUnlocked !== "undefined") ? Boolean(adminMenuUnlocked) : true;
-
-    if (sidePanel && isOpen) {
-      sidePanel.style.display = "flex";
-    }
-
-    if (adminSection) {
-      adminSection.style.display = isOpen ? "flex" : "none";
-    }
-
-    const adminTitle = adminSection ? adminSection.querySelector(".side-title") : null;
-    if (adminTitle) {
-      adminTitle.textContent = "Панель Адміна (Клавіша P)";
-    }
-
-    if (typeof updatePrivilegeVisibility === "function") {
-      try { updatePrivilegeVisibility(); } catch (e) {}
-    }
-    if (typeof renderAdminPanel === "function") {
-      try { renderAdminPanel(); } catch (e) {}
-    }
-    if (typeof updateHud === "function") {
-      try { updateHud(); } catch (e) {}
-    }
-  }
-
-  function injectExtraAdminTools() {
-    if (!isAuthorizedOwner()) return;
     const adminSection = document.getElementById("adminPanelSection");
-    if (!adminSection || document.getElementById("ownerQuickToolsBox")) return;
+    if (adminSection) adminSection.style.display = unlocked ? "flex" : "none";
 
-    const box = document.createElement("div");
-    box.id = "ownerQuickToolsBox";
-    box.style.cssText = "display:flex; flex-direction:column; gap:6px; margin-top:6px; padding-top:8px; border-top:1px solid rgba(255,255,255,0.12);";
+    const titleEl = adminSection ? adminSection.querySelector(".side-title") : null;
+    if (titleEl) titleEl.textContent = "Панель Адміна (Клавіша P)";
 
-    box.innerHTML = `
-      <div class="muted"><strong>Швидкі дії власника (P):</strong></div>
-      <div class="btn-row">
-        <button type="button" class="tool-btn" id="ownerRefillBtn" style="flex:1;">Макс заряд</button>
-        <button type="button" class="tool-btn" id="ownerCenterMapBtn" style="flex:1;">Центр карти</button>
-      </div>
-      <div class="btn-row">
-        <button type="button" class="tool-btn" id="ownerFillAreaBtn" style="flex:1;">Залити 15×15</button>
-        <button type="button" class="tool-btn decline-btn" id="ownerClearAreaBtn" style="flex:1;">Очистити 15×15</button>
-      </div>
-      <div id="ownerStatusNote" class="muted">Доступ підтверджено лише для Fredsave7 / Joar</div>
-    `;
-
-    adminSection.appendChild(box);
-
-    function getTargetCoords() {
-      if (typeof hoverCell !== "undefined" && hoverCell && typeof hoverCell.x === "number" && typeof hoverCell.y === "number") {
-        return { x: hoverCell.x, y: hoverCell.y };
-      }
-      const { w, h } = getMapSize();
-      return { x: Math.floor(w / 2), y: Math.floor(h / 2) };
-    }
-
-    function paintSquareArea(cx, cy, radius, eraseModeFlag, colorHex) {
-      if (typeof drawCtx === "undefined" || !drawCtx) return;
-      const { w, h } = getMapSize();
-      drawCtx.imageSmoothingEnabled = false;
-
-      for (let dy = -radius; dy <= radius; dy++) {
-        for (let dx = -radius; dx <= radius; dx++) {
-          const tx = cx + dx;
-          const ty = cy + dy;
-          if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
-
-          if (eraseModeFlag) {
-            drawCtx.clearRect(tx, ty, 1, 1);
-          } else {
-            drawCtx.fillStyle = colorHex || "#FA5252";
-            drawCtx.fillRect(tx, ty, 1, 1);
-          }
-
-          if (typeof window.broadcastEvent === "function") {
-            window.broadcastEvent({
-              type: "pixel",
-              payload: {
-                x: tx,
-                y: ty,
-                color: eraseModeFlag ? null : (colorHex || "#FA5252"),
-                erase: Boolean(eraseModeFlag),
-                nick: getActiveNick() || "Fredsave7",
-                ts: Date.now(),
-                stealth: true,
-                isAdmin: true
-              }
-            });
-          }
-        }
-      }
-
-      if (typeof saveState === "function") saveState();
-      redrawAll();
-    }
-
-    document.getElementById("ownerRefillBtn")?.addEventListener("click", () => {
-      if (!isAuthorizedOwner()) return;
-      if (typeof charges !== "undefined") charges = 999999;
-      if (typeof updateHud === "function") updateHud();
-      if (typeof logAction === "function") logAction("Адмін (P): заряди поповнено до максимуму.");
-    });
-
-    document.getElementById("ownerCenterMapBtn")?.addEventListener("click", () => {
-      if (!isAuthorizedOwner()) return;
-      const { w, h } = getMapSize();
-      centerOnGrid(Math.floor(w / 2), Math.floor(h / 2), 18);
-      if (typeof logAction === "function") logAction("Адмін (P): переміщено в центр карти.");
-    });
-
-    document.getElementById("ownerFillAreaBtn")?.addEventListener("click", () => {
-      if (!isAuthorizedOwner()) return;
-      const pt = getTargetCoords();
-      const col = (typeof selectedColor === "string" && selectedColor) ? selectedColor : "#FA5252";
-      paintSquareArea(pt.x, pt.y, 7, false, col);
-      if (typeof logAction === "function") logAction(`Адмін (P): залито область 15×15 біля (${pt.x}, ${pt.y}).`);
-    });
-
-    document.getElementById("ownerClearAreaBtn")?.addEventListener("click", () => {
-      if (!isAuthorizedOwner()) return;
-      const pt = getTargetCoords();
-      paintSquareArea(pt.x, pt.y, 7, true, null);
-      if (typeof logAction === "function") logAction(`Адмін (P): очищено область 15×15 біля (${pt.x}, ${pt.y}).`);
-    });
-  }
-
-  function handleToggleByP() {
-    if (!isAuthorizedOwner()) {
-      return;
-    }
-    const nextState = (typeof adminMenuUnlocked !== "undefined") ? !Boolean(adminMenuUnlocked) : true;
-    syncAdminDomState(nextState);
-    injectExtraAdminTools();
-
+    if (typeof updatePrivilegeVisibility === "function") updatePrivilegeVisibility();
+    if (typeof renderAdminPanel === "function") renderAdminPanel();
+    if (typeof updateHud === "function") updateHud();
     if (typeof logAction === "function") {
-      logAction(nextState ? "Панель Адміна відкрита по клавіші P." : "Панель Адміна закрита по клавіші P.");
+      logAction(unlocked ? "Панель Адміна відкрита (P)." : "Панель Адміна закрита (P).");
     }
   }
 
-  window.addEventListener("keydown", (event) => {
-    const target = event.target;
-    const tag = target && target.tagName ? target.tagName.toLowerCase() : "";
-    const isEditable = tag === "input" || tag === "textarea" || tag === "select" || Boolean(target && target.isContentEditable);
-    if (isEditable) return;
+  window.addEventListener("keydown", (e) => {
+    const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "";
+    if (tag === "input" || tag === "textarea" || tag === "select") return;
 
-    const code = event.code || "";
-    const key = (event.key || "").toLowerCase();
-
+    const code = e.code || "";
+    const key = (e.key || "").toLowerCase();
     if (code === "KeyP" || key === "p" || key === "з") {
-      if (!isAuthorizedOwner()) {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      handleToggleByP();
+      if (!isOwner()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      toggleAdminByP();
     }
   }, true);
 
-  function bindScaleControls() {
-    const zoomInBtn = document.getElementById("zoomInBtn");
-    const zoomOutBtn = document.getElementById("zoomOutBtn");
-    const resetViewBtn = document.getElementById("resetViewBtn");
-    const cvs = document.getElementById("canvas");
+  // Базова синхронізація з Firebase
+  function putData(path, val) {
+    return fetch(`${DB}/${path}.json`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(val)
+    }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  }
 
-    if (zoomInBtn) {
-      zoomInBtn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        window.zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.55);
-      }, true);
-    }
+  function getData(path) {
+    return fetch(`${DB}/${path}.json`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+  }
 
-    if (zoomOutBtn) {
-      zoomOutBtn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        window.zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1 / 1.55);
-      }, true);
-    }
+  let busy = false;
+  async function pullCloud() {
+    if (busy) return;
+    busy = true;
+    try {
+      const [pixels, states, admin] = await Promise.all([
+        getData("pixels"),
+        getData("states"),
+        getData("admin_controls")
+      ]);
 
-    if (resetViewBtn) {
-      resetViewBtn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        fitWholeMap();
-      }, true);
-    }
+      let redraw = false;
+      if (pixels && typeof pixels === "object" && typeof drawCtx !== "undefined" && drawCtx) {
+        drawCtx.imageSmoothingEnabled = false;
+        const items = Object.values(pixels)
+          .filter((p) => p && typeof p.x === "number" && typeof p.y === "number")
+          .sort((a, b) => (a.ts || 0) - (b.ts || 0));
 
-    if (cvs) {
-      cvs.addEventListener("wheel", (e) => {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        const factor = e.deltaY < 0 ? 1.35 : 1 / 1.35;
-        window.zoomAt(e.clientX, e.clientY, factor);
-      }, { passive: false, capture: true });
+        for (const p of items) {
+          if (p.erase) drawCtx.clearRect(p.x, p.y, 1, 1);
+          else if (p.color) {
+            drawCtx.fillStyle = p.color;
+            drawCtx.fillRect(p.x, p.y, 1, 1);
+          }
+          redraw = true;
+        }
+      }
+
+      if (states && typeof states === "object" && typeof statesMap !== "undefined") {
+        if (JSON.stringify(statesMap) !== JSON.stringify(states)) {
+          statesMap = states;
+          if (typeof renderStatesList === "function") renderStatesList();
+        }
+      }
+
+      if (admin && typeof admin === "object") {
+        if (Array.isArray(admin.bannedNicks) && typeof bannedNicks !== "undefined") {
+          bannedNicks = admin.bannedNicks;
+        }
+        if (admin.grantedRankByNick && typeof grantedRankByNick !== "undefined") {
+          grantedRankByNick = admin.grantedRankByNick;
+        }
+        if (typeof renderAdminPanel === "function") renderAdminPanel();
+      }
+
+      if (redraw) {
+        if (typeof saveLocalDraw === "function") saveLocalDraw();
+        redrawAll();
+      }
+    } finally {
+      busy = false;
     }
   }
 
   setInterval(() => {
-    if (isAuthorizedOwner()) {
-      promoteOwnerSession();
-      injectExtraAdminTools();
-      const adminSection = document.getElementById("adminPanelSection");
+    const adminSection = document.getElementById("adminPanelSection");
+    if (isOwner()) {
+      promoteOwner();
       if (adminSection && typeof adminMenuUnlocked !== "undefined") {
         adminSection.style.display = adminMenuUnlocked ? "flex" : "none";
       }
-    } else {
-      const adminSection = document.getElementById("adminPanelSection");
-      if (adminSection) adminSection.style.display = "none";
+    } else if (adminSection) {
+      adminSection.style.display = "none";
     }
   }, 500);
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", bindScaleControls);
-  } else {
-    bindScaleControls();
-  }
+  bindCameraEvents();
 
   window.addEventListener("load", () => {
-    bindScaleControls();
-    setTimeout(() => {
-      if (isAuthorizedOwner()) {
-        promoteOwnerSession();
-        syncAdminDomState(false);
-        injectExtraAdminTools();
-      } else {
-        syncAdminDomState(false);
-      }
-    }, 200);
+    bindCameraEvents();
+    fitMapToScreen();
+    if (isOwner()) {
+      promoteOwner();
+      if (typeof adminMenuUnlocked !== "undefined") adminMenuUnlocked = false;
+      const adminSection = document.getElementById("adminPanelSection");
+      if (adminSection) adminSection.style.display = "none";
+    }
+    putData("ping", { ok: true, time: Date.now() }).then((res) => {
+      if (res) console.log("Firebase OK!");
+    });
+    pullCloud();
+    setInterval(pullCloud, 2500);
   });
 })();
 </script>
