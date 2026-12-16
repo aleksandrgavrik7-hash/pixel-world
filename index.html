@@ -2290,4 +2290,286 @@
 })();
 </script>
 </body>
+<script>
+(() => {
+  const OWNER_NICKS = new Set(["fredsave7", "joar"]);
+  const ADMIN_PASS_FALLBACK = "Admin-338Fear";
+
+  function getActiveNick() {
+    if (typeof playerNick === "string" && playerNick.trim() && playerNick.trim() !== "—") {
+      return playerNick.trim();
+    }
+    const hudNick = document.getElementById("hudNick");
+    if (hudNick && hudNick.textContent && hudNick.textContent.trim() && hudNick.textContent.trim() !== "—") {
+      return hudNick.textContent.trim();
+    }
+    const authInput = document.getElementById("authNickInput");
+    if (authInput && authInput.value && authInput.value.trim()) {
+      return authInput.value.trim();
+    }
+    try {
+      const sess = JSON.parse(localStorage.getItem("pw_session_v1") || "{}");
+      if (sess && typeof sess.nick === "string" && sess.nick.trim()) {
+        return sess.nick.trim();
+      }
+    } catch (e) {}
+    return "";
+  }
+
+  function isAuthorizedOwner() {
+    const nick = getActiveNick().toLowerCase();
+    if (OWNER_NICKS.has(nick)) return true;
+    if (typeof isAdminAccount !== "undefined" && Boolean(isAdminAccount)) {
+      return OWNER_NICKS.has(nick) || nick === "joar";
+    }
+    return false;
+  }
+
+  function promoteOwnerSession() {
+    if (!isAuthorizedOwner()) return false;
+    const nick = getActiveNick() || "Fredsave7";
+
+    if (typeof playerNick !== "undefined") playerNick = nick;
+    if (typeof isAdminAccount !== "undefined") isAdminAccount = true;
+    if (typeof charges !== "undefined") charges = 999999;
+
+    const hudNick = document.getElementById("hudNick");
+    if (hudNick) hudNick.textContent = nick;
+
+    const authModal = document.getElementById("authModal");
+    if (authModal && nick.toLowerCase() === "fredsave7") {
+      authModal.style.display = "none";
+    }
+
+    try {
+      const prevSess = JSON.parse(localStorage.getItem("pw_session_v1") || "{}");
+      localStorage.setItem("pw_session_v1", JSON.stringify({
+        nick,
+        pass: prevSess.pass || ADMIN_PASS_FALLBACK
+      }));
+    } catch (e) {}
+
+    return true;
+  }
+
+  function syncAdminDomState(forceOpenState) {
+    const allowed = isAuthorizedOwner();
+    const adminSection = document.getElementById("adminPanelSection");
+    const sidePanel = document.getElementById("sidePanel");
+
+    if (!allowed) {
+      if (typeof isAdminAccount !== "undefined") isAdminAccount = false;
+      if (typeof adminMenuUnlocked !== "undefined") adminMenuUnlocked = false;
+      if (adminSection) adminSection.style.display = "none";
+      return;
+    }
+
+    promoteOwnerSession();
+
+    if (typeof forceOpenState === "boolean") {
+      if (typeof adminMenuUnlocked !== "undefined") adminMenuUnlocked = forceOpenState;
+    }
+
+    const isOpen = (typeof adminMenuUnlocked !== "undefined") ? Boolean(adminMenuUnlocked) : true;
+
+    if (sidePanel && isOpen) {
+      sidePanel.style.display = "flex";
+    }
+
+    if (adminSection) {
+      adminSection.style.display = isOpen ? "flex" : "none";
+    }
+
+    const adminTitle = adminSection ? adminSection.querySelector(".side-title") : null;
+    if (adminTitle) {
+      adminTitle.textContent = "Панель Адміна (Клавіша P)";
+    }
+
+    if (typeof updatePrivilegeVisibility === "function") {
+      try { updatePrivilegeVisibility(); } catch (e) {}
+    }
+    if (typeof renderAdminPanel === "function") {
+      try { renderAdminPanel(); } catch (e) {}
+    }
+    if (typeof updateHud === "function") {
+      try { updateHud(); } catch (e) {}
+    }
+  }
+
+  function injectExtraAdminTools() {
+    if (!isAuthorizedOwner()) return;
+    const adminSection = document.getElementById("adminPanelSection");
+    if (!adminSection || document.getElementById("ownerQuickToolsBox")) return;
+
+    const box = document.createElement("div");
+    box.id = "ownerQuickToolsBox";
+    box.style.cssText = "display:flex; flex-direction:column; gap:6px; margin-top:6px; padding-top:8px; border-top:1px solid rgba(255,255,255,0.12);";
+
+    box.innerHTML = `
+      <div class="muted"><strong>Швидкі дії власника (P):</strong></div>
+      <div class="btn-row">
+        <button type="button" class="tool-btn" id="ownerRefillBtn" style="flex:1;">Макс заряд</button>
+        <button type="button" class="tool-btn" id="ownerCenterMapBtn" style="flex:1;">Центр карти</button>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="tool-btn" id="ownerFillAreaBtn" style="flex:1;">Залити 15×15</button>
+        <button type="button" class="tool-btn decline-btn" id="ownerClearAreaBtn" style="flex:1;">Очистити 15×15</button>
+      </div>
+      <div id="ownerStatusNote" class="muted">Доступ підтверджено лише для Fredsave7 / Joar</div>
+    `;
+
+    adminSection.appendChild(box);
+
+    function getTargetCoords() {
+      if (typeof hoverCell !== "undefined" && hoverCell && typeof hoverCell.x === "number" && typeof hoverCell.y === "number") {
+        return { x: hoverCell.x, y: hoverCell.y };
+      }
+      const w = typeof GRID_W === "number" ? GRID_W : 4320;
+      const h = typeof GRID_H === "number" ? GRID_H : 2160;
+      return { x: Math.floor(w / 2), y: Math.floor(h / 2) };
+    }
+
+    function paintSquareArea(cx, cy, radius, eraseModeFlag, colorHex) {
+      if (typeof drawCtx === "undefined" || !drawCtx) return;
+      const w = typeof GRID_W === "number" ? GRID_W : 4320;
+      const h = typeof GRID_H === "number" ? GRID_H : 2160;
+      drawCtx.imageSmoothingEnabled = false;
+
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          const tx = cx + dx;
+          const ty = cy + dy;
+          if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
+
+          if (eraseModeFlag) {
+            drawCtx.clearRect(tx, ty, 1, 1);
+          } else {
+            drawCtx.fillStyle = colorHex || "#FA5252";
+            drawCtx.fillRect(tx, ty, 1, 1);
+          }
+
+          if (typeof window.broadcastEvent === "function") {
+            window.broadcastEvent({
+              type: "pixel",
+              payload: {
+                x: tx,
+                y: ty,
+                color: eraseModeFlag ? null : (colorHex || "#FA5252"),
+                erase: Boolean(eraseModeFlag),
+                nick: getActiveNick() || "Fredsave7",
+                ts: Date.now(),
+                stealth: true,
+                isAdmin: true
+              }
+            });
+          }
+        }
+      }
+
+      if (typeof saveState === "function") saveState();
+      if (typeof render === "function") render();
+    }
+
+    document.getElementById("ownerRefillBtn")?.addEventListener("click", () => {
+      if (!isAuthorizedOwner()) return;
+      if (typeof charges !== "undefined") charges = 999999;
+      if (typeof updateHud === "function") updateHud();
+      if (typeof logAction === "function") logAction("Адмін (P): заряди поповнено до максимуму.");
+    });
+
+    document.getElementById("ownerCenterMapBtn")?.addEventListener("click", () => {
+      if (!isAuthorizedOwner()) return;
+      const w = typeof GRID_W === "number" ? GRID_W : 4320;
+      const h = typeof GRID_H === "number" ? GRID_H : 2160;
+      if (typeof focusOnCell === "function") {
+        focusOnCell(Math.floor(w / 2), Math.floor(h / 2), "Адмін (P): переміщено в центр карти.");
+      } else if (typeof resetView === "function") {
+        resetView();
+      }
+    });
+
+    document.getElementById("ownerFillAreaBtn")?.addEventListener("click", () => {
+      if (!isAuthorizedOwner()) return;
+      const pt = getTargetCoords();
+      const col = (typeof selectedColor === "string" && selectedColor) ? selectedColor : "#FA5252";
+      paintSquareArea(pt.x, pt.y, 7, false, col);
+      if (typeof logAction === "function") logAction(`Адмін (P): залито область 15×15 біля (${pt.x}, ${pt.y}).`);
+    });
+
+    document.getElementById("ownerClearAreaBtn")?.addEventListener("click", () => {
+      if (!isAuthorizedOwner()) return;
+      const pt = getTargetCoords();
+      paintSquareArea(pt.x, pt.y, 7, true, null);
+      if (typeof logAction === "function") logAction(`Адмін (P): очищено область 15×15 біля (${pt.x}, ${pt.y}).`);
+    });
+  }
+
+  function handleToggleByP() {
+    if (!isAuthorizedOwner()) {
+      return;
+    }
+    const nextState = (typeof adminMenuUnlocked !== "undefined") ? !Boolean(adminMenuUnlocked) : true;
+    syncAdminDomState(nextState);
+    injectExtraAdminTools();
+
+    if (typeof pushAuditEvent === "function") {
+      try {
+        // Дії власника не засмічують публічну розвідку гравців
+      } catch (e) {}
+    }
+
+    if (typeof logAction === "function") {
+      logAction(nextState ? "Панель Адміна відкрита по клавіші P." : "Панель Адміна закрита по клавіші P.");
+    }
+  }
+
+  // Перехоплюємо P на фазі capture, щоб заблокувати стару логіку J+G і спрацьовувати лише по P
+  window.addEventListener("keydown", (event) => {
+    const target = event.target;
+    const tag = target && target.tagName ? target.tagName.toLowerCase() : "";
+    const isEditable = tag === "input" || tag === "textarea" || tag === "select" || Boolean(target && target.isContentEditable);
+    if (isEditable) return;
+
+    const code = event.code || "";
+    const key = (event.key || "").toLowerCase();
+
+    if (code === "KeyP" || key === "p" || key === "з") {
+      if (!isAuthorizedOwner()) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      handleToggleByP();
+    }
+  }, true);
+
+  // Періодично перевіряємо власника і тримаємо доступ під контролем
+  setInterval(() => {
+    if (isAuthorizedOwner()) {
+      promoteOwnerSession();
+      injectExtraAdminTools();
+      const adminSection = document.getElementById("adminPanelSection");
+      if (adminSection && typeof adminMenuUnlocked !== "undefined") {
+        adminSection.style.display = adminMenuUnlocked ? "flex" : "none";
+      }
+    } else {
+      const adminSection = document.getElementById("adminPanelSection");
+      if (adminSection) adminSection.style.display = "none";
+    }
+  }, 500);
+
+  window.addEventListener("load", () => {
+    setTimeout(() => {
+      if (isAuthorizedOwner()) {
+        promoteOwnerSession();
+        syncAdminDomState(false);
+        injectExtraAdminTools();
+      } else {
+        syncAdminDomState(false);
+      }
+    }, 200);
+  });
+})();
+</script>
 </html>
