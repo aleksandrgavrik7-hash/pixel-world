@@ -2306,7 +2306,8 @@
     minScale: 0.01,
     maxScale: 512,
     initialZoomMult: ((4 / 1.5) / 1.5) / 4,
-    firstPixelBoost: 2, // розмір пікселів при першому відкритті
+    firstPixelBoost: 4, // пиксели на старте крупнее
+    crosshairColor: "#000000", // чёрный прицел
     wheelIn: 1.2,
     wheelOut: 0.82,
     btnIn: 1.35,
@@ -2742,13 +2743,13 @@
 
     if (typeof hoverCell !== "undefined" && hoverCell) {
       const st = getAdminStamp();
-      c.strokeStyle = "#ffbe0b";
-      c.lineWidth = Math.max(1.5, Math.min(3, scale * 0.2));
+      c.strokeStyle = CFG.crosshairColor;
+      c.lineWidth = Math.max(2, Math.min(4, scale * 0.25));
       c.strokeRect(
         Math.floor(offsetX + (hoverCell.x - Math.floor(st.w / 2)) * scale),
         Math.floor(offsetY + (hoverCell.y - Math.floor(st.h / 2)) * scale),
-        Math.max(1, scale * st.w),
-        Math.max(1, scale * st.h)
+        Math.max(2, scale * st.w),
+        Math.max(2, scale * st.h)
       );
     }
   }
