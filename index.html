@@ -2295,7 +2295,7 @@
   const OWNER_NICKS = new Set(["fredsave7", "joar"]);
   const DB = "https://pixel-world-8cb3c-default-rtdb.europe-west1.firebasedatabase.app";
 
-  // 51840x25920 и масштаб в 2 раза больше
+  // 51840x25920 та масштаб у 2 рази більший
   const W = 51840;
   const H = 25920;
   const INITIAL_ZOOM_MULT = 2;
@@ -2320,7 +2320,7 @@
   let lastBaseSourceVersion = "";
   const recentLocalEdits = new Map();
 
-  // Жёсткий контроль сети против net::ERR_INSUFFICIENT_RESOURCES
+  // Жорсткий контроль мережі проти net::ERR_INSUFFICIENT_RESOURCES
   const nativeFetch = window.fetch.bind(window);
   let activeFetches = 0;
   const MAX_CONCURRENT_FETCHES = 2;
@@ -2391,7 +2391,6 @@
     }
   }
 
-  // Перехватываем глобальный fetch для запросов к Firebase
   window.fetch = function(input, init) {
     const url = typeof input === "string" ? input : (input && input.url ? input.url : "");
     if (!url.includes("firebasedatabase.app")) {
@@ -2400,12 +2399,14 @@
 
     const method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
 
-    // Блокуємо битий/зайвий запит на "min controls.json"
-    if (url.includes("min%20controls.json") || url.includes("min controls.json")) {
+    if (
+      url.includes("min%20controls.json") ||
+      url.includes("min controls.json") ||
+      url.includes("admin_controls.json")
+    ) {
       return makeEmptyJsonResponse(200);
     }
 
-    // Троттлінг GET-запитів на states.json та pixels.json (не частіше 1 разу на 5 сек)
     if (method === "GET") {
       const cleanUrl = url.split("?")[0];
       const isStates = cleanUrl.endsWith("/states.json");
@@ -2424,7 +2425,7 @@
     return runQueuedFetch(input, init);
   };
 
-  // Батч-очередь записи пикселей в Firebase через PATCH
+  // Батч-черга запису пікселів у Firebase через PATCH
   const pendingCloudPixels = new Map();
   let cloudFlushTimer = null;
   let lastSeenTs = 0;
@@ -2494,22 +2495,35 @@
     }
   }
 
-  // Перехватываем putData из верхнего скрипта
+  // Глобальні хуки для безпечної роботи верхніх функцій putData / getData
+  window.__queuePixelPatch = queueCloudPixelItem;
+  window.__enqueueFirebaseRequest = runQueuedFetch;
+
   window.putData = function(path, payload) {
-    if (typeof path === "string" && path.startsWith("pixels/")) {
-      if (payload && typeof payload.x === "number" && typeof payload.y === "number") {
-        queueCloudPixelItem(payload.x, payload.y, payload.color, Boolean(payload.erase), payload.ts);
-      }
+    const p = String(path || "");
+    if (p.startsWith("pixels/") && payload && typeof payload.x === "number" && typeof payload.y === "number") {
+      queueCloudPixelItem(payload.x, payload.y, payload.color, Boolean(payload.erase), payload.ts);
       return Promise.resolve(null);
     }
-    if (typeof path === "string" && path.includes("min controls")) {
+    if (p.includes("min controls") || p.includes("admin_controls")) {
       return Promise.resolve(null);
     }
-    return runQueuedFetch(`${DB}/${path}.json`, {
+    return runQueuedFetch(`${DB}/${p}.json`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    });
+    }).then((r) => (r && r.ok ? r.json() : null)).catch(() => null);
+  };
+
+  window.getData = function(path) {
+    const p = String(path || "");
+    if (!p) return Promise.resolve(null);
+    if (p.includes("min controls") || p.includes("admin_controls")) {
+      return Promise.resolve(null);
+    }
+    return runQueuedFetch(`${DB}/${p}.json`, { cache: "no-store" })
+      .then((r) => (r && r.ok ? r.json() : null))
+      .catch(() => null);
   };
 
   function getChunkKey(cx, cy) {
