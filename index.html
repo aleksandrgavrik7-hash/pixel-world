@@ -2295,6 +2295,76 @@
   const OWNER_NICKS = new Set(["fredsave7", "joar"]);
   const ADMIN_PASS_FALLBACK = "Admin-338Fear";
 
+  function getMapSize() {
+    return {
+      w: typeof GRID_W === "number" ? GRID_W : 4320,
+      h: typeof GRID_H === "number" ? GRID_H : 2160
+    };
+  }
+
+  function redrawAll() {
+    if (typeof render === "function") render();
+    if (typeof renderMinimap === "function") renderMinimap();
+  }
+
+  function applyScaleAround(clientX, clientY, newScale) {
+    if (typeof scale === "undefined" || typeof offsetX === "undefined" || typeof offsetY === "undefined") return;
+    const minS = 0.08;
+    const maxS = 160;
+    const clamped = Math.max(minS, Math.min(maxS, newScale));
+
+    const cx = typeof clientX === "number" ? clientX : (window.innerWidth / 2);
+    const cy = typeof clientY === "number" ? clientY : (window.innerHeight / 2);
+
+    const gx = (cx - offsetX) / scale;
+    const gy = (cy - offsetY) / scale;
+
+    scale = clamped;
+    offsetX = cx - gx * scale;
+    offsetY = cy - gy * scale;
+
+    redrawAll();
+  }
+
+  function fitWholeMap() {
+    if (typeof scale === "undefined" || typeof offsetX === "undefined" || typeof offsetY === "undefined") return;
+    const { w, h } = getMapSize();
+    const availW = Math.max(200, window.innerWidth - 24);
+    const availH = Math.max(200, window.innerHeight - 150);
+    const fit = Math.min(availW / w, availH / h);
+    scale = Math.max(0.08, Math.min(10, fit * 0.96));
+    offsetX = Math.round((window.innerWidth - w * scale) / 2);
+    offsetY = Math.round((window.innerHeight - h * scale) / 2);
+    redrawAll();
+  }
+
+  function centerOnGrid(gx, gy, targetScale) {
+    if (typeof scale === "undefined" || typeof offsetX === "undefined" || typeof offsetY === "undefined") return;
+    const { w, h } = getMapSize();
+    const x = Math.max(0, Math.min(w - 1, Number(gx) || Math.floor(w / 2)));
+    const y = Math.max(0, Math.min(h - 1, Number(gy) || Math.floor(h / 2)));
+    if (typeof targetScale === "number") {
+      scale = Math.max(0.08, Math.min(160, targetScale));
+    }
+    offsetX = Math.round(window.innerWidth / 2 - (x + 0.5) * scale);
+    offsetY = Math.round(window.innerHeight / 2 - (y + 0.5) * scale);
+    if (typeof spotlightMarker !== "undefined") {
+      spotlightMarker = { x, y, until: Date.now() + 6000 };
+    }
+    redrawAll();
+  }
+
+  window.zoomAt = function(clientX, clientY, factor) {
+    const cur = typeof scale === "number" ? scale : 1;
+    applyScaleAround(clientX, clientY, cur * factor);
+  };
+  window.resetView = fitWholeMap;
+  window.focusOnCell = function(gx, gy, labelText) {
+    const cur = typeof scale === "number" ? scale : 1;
+    centerOnGrid(gx, gy, Math.max(16, Math.min(48, cur)));
+    if (labelText && typeof logAction === "function") logAction(labelText);
+  };
+
   function getActiveNick() {
     if (typeof playerNick === "string" && playerNick.trim() && playerNick.trim() !== "—") {
       return playerNick.trim();
@@ -2424,15 +2494,13 @@
       if (typeof hoverCell !== "undefined" && hoverCell && typeof hoverCell.x === "number" && typeof hoverCell.y === "number") {
         return { x: hoverCell.x, y: hoverCell.y };
       }
-      const w = typeof GRID_W === "number" ? GRID_W : 4320;
-      const h = typeof GRID_H === "number" ? GRID_H : 2160;
+      const { w, h } = getMapSize();
       return { x: Math.floor(w / 2), y: Math.floor(h / 2) };
     }
 
     function paintSquareArea(cx, cy, radius, eraseModeFlag, colorHex) {
       if (typeof drawCtx === "undefined" || !drawCtx) return;
-      const w = typeof GRID_W === "number" ? GRID_W : 4320;
-      const h = typeof GRID_H === "number" ? GRID_H : 2160;
+      const { w, h } = getMapSize();
       drawCtx.imageSmoothingEnabled = false;
 
       for (let dy = -radius; dy <= radius; dy++) {
@@ -2467,7 +2535,7 @@
       }
 
       if (typeof saveState === "function") saveState();
-      if (typeof render === "function") render();
+      redrawAll();
     }
 
     document.getElementById("ownerRefillBtn")?.addEventListener("click", () => {
@@ -2479,13 +2547,9 @@
 
     document.getElementById("ownerCenterMapBtn")?.addEventListener("click", () => {
       if (!isAuthorizedOwner()) return;
-      const w = typeof GRID_W === "number" ? GRID_W : 4320;
-      const h = typeof GRID_H === "number" ? GRID_H : 2160;
-      if (typeof focusOnCell === "function") {
-        focusOnCell(Math.floor(w / 2), Math.floor(h / 2), "Адмін (P): переміщено в центр карти.");
-      } else if (typeof resetView === "function") {
-        resetView();
-      }
+      const { w, h } = getMapSize();
+      centerOnGrid(Math.floor(w / 2), Math.floor(h / 2), 18);
+      if (typeof logAction === "function") logAction("Адмін (P): переміщено в центр карти.");
     });
 
     document.getElementById("ownerFillAreaBtn")?.addEventListener("click", () => {
@@ -2512,18 +2576,11 @@
     syncAdminDomState(nextState);
     injectExtraAdminTools();
 
-    if (typeof pushAuditEvent === "function") {
-      try {
-        // Дії власника не засмічують публічну розвідку гравців
-      } catch (e) {}
-    }
-
     if (typeof logAction === "function") {
       logAction(nextState ? "Панель Адміна відкрита по клавіші P." : "Панель Адміна закрита по клавіші P.");
     }
   }
 
-  // Перехоплюємо P на фазі capture, щоб заблокувати стару логіку J+G і спрацьовувати лише по P
   window.addEventListener("keydown", (event) => {
     const target = event.target;
     const tag = target && target.tagName ? target.tagName.toLowerCase() : "";
@@ -2544,7 +2601,46 @@
     }
   }, true);
 
-  // Періодично перевіряємо власника і тримаємо доступ під контролем
+  function bindScaleControls() {
+    const zoomInBtn = document.getElementById("zoomInBtn");
+    const zoomOutBtn = document.getElementById("zoomOutBtn");
+    const resetViewBtn = document.getElementById("resetViewBtn");
+    const cvs = document.getElementById("canvas");
+
+    if (zoomInBtn) {
+      zoomInBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        window.zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.55);
+      }, true);
+    }
+
+    if (zoomOutBtn) {
+      zoomOutBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        window.zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1 / 1.55);
+      }, true);
+    }
+
+    if (resetViewBtn) {
+      resetViewBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        fitWholeMap();
+      }, true);
+    }
+
+    if (cvs) {
+      cvs.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const factor = e.deltaY < 0 ? 1.35 : 1 / 1.35;
+        window.zoomAt(e.clientX, e.clientY, factor);
+      }, { passive: false, capture: true });
+    }
+  }
+
   setInterval(() => {
     if (isAuthorizedOwner()) {
       promoteOwnerSession();
@@ -2559,7 +2655,14 @@
     }
   }, 500);
 
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bindScaleControls);
+  } else {
+    bindScaleControls();
+  }
+
   window.addEventListener("load", () => {
+    bindScaleControls();
     setTimeout(() => {
       if (isAuthorizedOwner()) {
         promoteOwnerSession();
