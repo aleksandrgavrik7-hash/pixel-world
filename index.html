@@ -2297,7 +2297,7 @@
 
   const W = 51840;
   const H = 25920;
-  const INITIAL_ZOOM_MULT = ((4 / 1.5) / 1.5) / 2;
+  const INITIAL_ZOOM_MULT = ((4 / 1.5) / 1.5) / 4;
 
   const CHUNK_SIZE = 256;
   const MAX_BASE_CHUNKS = 120;
@@ -2309,7 +2309,7 @@
   window.GRID_W = W;
   window.GRID_H = H;
 
-  if (typeof scale === "undefined") window.scale = ((0.32 / 1.5) / 1.5) / 2;
+  if (typeof scale === "undefined") window.scale = ((0.32 / 1.5) / 1.5) / 4;
   if (typeof offsetX === "undefined") window.offsetX = 0;
   if (typeof offsetY === "undefined") window.offsetY = 0;
 
@@ -2317,6 +2317,7 @@
   const baseChunks = new Map();
   const recentEdits = new Map();
   let lastBaseVer = "";
+  let userZoomedManually = false;
 
   // --- Мережева черга та анти-спам ---
   const nativeFetch = window.fetch.bind(window);
@@ -2691,27 +2692,44 @@
 
   window.render = scheduleRender;
 
-  function fitScreen() {
+  function fitScreen(force = false) {
+    if (userZoomedManually && !force) return;
     const cvs = document.getElementById("canvas");
     const cw = cvs ? (cvs.width || window.innerWidth) : window.innerWidth;
     const ch = cvs ? (cvs.height || window.innerHeight) : window.innerHeight;
-    scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, Math.min(cw / W, ch / H) * 0.94 * INITIAL_ZOOM_MULT));
+    const nextScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, Math.min(cw / W, ch / H) * 0.94 * INITIAL_ZOOM_MULT));
+    scale = nextScale;
+    if (typeof window.scale !== "undefined") window.scale = nextScale;
     offsetX = Math.floor((cw - W * scale) / 2);
     offsetY = Math.floor((ch - H * scale) / 2);
+    if (typeof window.offsetX !== "undefined") window.offsetX = offsetX;
+    if (typeof window.offsetY !== "undefined") window.offsetY = offsetY;
     scheduleRender();
   }
 
   window.zoomBy = function(factor, clientX = window.innerWidth / 2, clientY = window.innerHeight / 2) {
+    userZoomedManually = true;
     const next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, scale * factor));
     if (next === scale) return;
     offsetX = clientX - (clientX - offsetX) * (next / scale);
     offsetY = clientY - (clientY - offsetY) * (next / scale);
     scale = next;
+    if (typeof window.scale !== "undefined") window.scale = next;
     scheduleRender();
   };
 
-  window.fitMapToScreen = fitScreen;
-  window.resetView = fitScreen;
+  const baseFitMap = window.fitMapToScreen;
+  const baseResetView = window.resetView;
+
+  window.fitMapToScreen = function(...args) {
+    if (typeof baseFitMap === "function") baseFitMap.apply(this, args);
+    fitScreen(true);
+  };
+
+  window.resetView = function(...args) {
+    if (typeof baseResetView === "function") baseResetView.apply(this, args);
+    fitScreen(true);
+  };
 
   // --- Події кліку, зуму та клавіші P ---
   const cvs = document.getElementById("canvas");
@@ -2802,7 +2820,9 @@
   }
 
   window.addEventListener("load", () => {
-    fitScreen();
+    fitScreen(true);
+    setTimeout(() => fitScreen(false), 250);
+    setTimeout(() => fitScreen(false), 1200);
     setTimeout(pullCloud, 1200);
     setInterval(pullCloud, 8000);
   });
