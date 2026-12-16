@@ -2295,7 +2295,7 @@
   const OWNER_NICKS = new Set(["fredsave7", "joar"]);
   const DB = "https://pixel-world-8cb3c-default-rtdb.europe-west1.firebasedatabase.app";
 
-  // 3x дрібніші пікселі + ще в 4 рази менші (51840x25920)
+  // 51840x25920 и масштаб в 2 раза больше
   const W = 51840;
   const H = 25920;
   const INITIAL_ZOOM_MULT = 2;
@@ -2320,54 +2320,111 @@
   let lastBaseSourceVersion = "";
   const recentLocalEdits = new Map();
 
-  // Обмеження одночасних мережевих запитів, щоб не було net::ERR_INSUFFICIENT_RESOURCES
+  // Жёсткий контроль сети против net::ERR_INSUFFICIENT_RESOURCES
+  const nativeFetch = window.fetch.bind(window);
   let activeFetches = 0;
-  const MAX_CONCURRENT_FETCHES = 3;
+  const MAX_CONCURRENT_FETCHES = 2;
+  const MAX_QUEUE_SIZE = 40;
   const fetchQueue = [];
   let authBlockedUntil = 0;
+  let resourceBackoffUntil = 0;
+  const lastEndpointPullTime = new Map();
 
-  function enqueueFetch(url, options) {
+  function makeEmptyJsonResponse(status = 200) {
+    return Promise.resolve(new Response("null", {
+      status,
+      headers: { "Content-Type": "application/json" }
+    }));
+  }
+
+  function runQueuedFetch(input, init) {
     return new Promise((resolve) => {
-      if (Date.now() < authBlockedUntil) {
-        resolve(null);
+      const now = Date.now();
+      if (now < authBlockedUntil || now < resourceBackoffUntil) {
+        resolve(makeEmptyJsonResponse(200));
         return;
       }
-      fetchQueue.push({ url, options, resolve });
-      drainFetchQueue();
+
+      if (fetchQueue.length >= MAX_QUEUE_SIZE) {
+        resolve(makeEmptyJsonResponse(200));
+        return;
+      }
+
+      fetchQueue.push({ input, init, resolve });
+      pumpFetchQueue();
     });
   }
 
-  function drainFetchQueue() {
+  function pumpFetchQueue() {
     while (activeFetches < MAX_CONCURRENT_FETCHES && fetchQueue.length > 0) {
-      if (Date.now() < authBlockedUntil) {
-        const dropped = fetchQueue.shift();
-        if (dropped) dropped.resolve(null);
+      const now = Date.now();
+      if (now < authBlockedUntil || now < resourceBackoffUntil) {
+        const item = fetchQueue.shift();
+        if (item) item.resolve(makeEmptyJsonResponse(200));
         continue;
       }
+
       const job = fetchQueue.shift();
       if (!job) break;
       activeFetches++;
 
-      fetch(job.url, job.options)
+      nativeFetch(job.input, job.init)
         .then((res) => {
           if (res && (res.status === 401 || res.status === 403)) {
             authBlockedUntil = Date.now() + 30000;
           }
           job.resolve(res);
         })
-        .catch(() => {
-          job.resolve(null);
+        .catch((err) => {
+          const msg = String(err && err.message ? err.message : err);
+          if (msg.includes("INSUFFICIENT_RESOURCES") || msg.includes("Failed to fetch")) {
+            resourceBackoffUntil = Date.now() + 2500;
+          }
+          job.resolve(makeEmptyJsonResponse(200));
         })
         .finally(() => {
           activeFetches--;
           if (fetchQueue.length > 0) {
-            setTimeout(drainFetchQueue, 40);
+            setTimeout(pumpFetchQueue, 80);
           }
         });
     }
   }
 
-  // Батч-черга запису пікселів у Firebase через PATCH (щоб не спамити тисячами запитів)
+  // Перехватываем глобальный fetch для запросов к Firebase
+  window.fetch = function(input, init) {
+    const url = typeof input === "string" ? input : (input && input.url ? input.url : "");
+    if (!url.includes("firebasedatabase.app")) {
+      return nativeFetch(input, init);
+    }
+
+    const method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
+
+    // Блокуємо битий/зайвий запит на "min controls.json"
+    if (url.includes("min%20controls.json") || url.includes("min controls.json")) {
+      return makeEmptyJsonResponse(200);
+    }
+
+    // Троттлінг GET-запитів на states.json та pixels.json (не частіше 1 разу на 5 сек)
+    if (method === "GET") {
+      const cleanUrl = url.split("?")[0];
+      const isStates = cleanUrl.endsWith("/states.json");
+      const isPixels = cleanUrl.endsWith("/pixels.json");
+
+      if (isStates || isPixels) {
+        const now = Date.now();
+        const prev = lastEndpointPullTime.get(cleanUrl) || 0;
+        if (now - prev < 5000 || activeFetches >= MAX_CONCURRENT_FETCHES) {
+          return makeEmptyJsonResponse(200);
+        }
+        lastEndpointPullTime.set(cleanUrl, now);
+      }
+    }
+
+    return runQueuedFetch(input, init);
+  };
+
+  // Батч-очередь записи пикселей в Firebase через PATCH
   const pendingCloudPixels = new Map();
   let cloudFlushTimer = null;
   let lastSeenTs = 0;
@@ -2394,7 +2451,7 @@
     });
 
     if (!cloudFlushTimer) {
-      cloudFlushTimer = setTimeout(flushCloudPixels, 300);
+      cloudFlushTimer = setTimeout(flushCloudPixels, 350);
     }
   }
 
@@ -2416,13 +2473,12 @@
 
   function flushCloudPixels() {
     cloudFlushTimer = null;
-    if (pendingCloudPixels.size === 0 || Date.now() < authBlockedUntil) return;
+    if (pendingCloudPixels.size === 0) return;
 
-    // Відправляємо пачками максимум по 250 пікселів за раз
     const entries = Array.from(pendingCloudPixels.entries());
     pendingCloudPixels.clear();
 
-    const BATCH_SIZE = 250;
+    const BATCH_SIZE = 300;
     for (let i = 0; i < entries.length; i += BATCH_SIZE) {
       const slice = entries.slice(i, i + BATCH_SIZE);
       const patchBody = {};
@@ -2430,7 +2486,7 @@
         patchBody[k] = v;
       }
 
-      enqueueFetch(`${DB}/pixels.json`, {
+      runQueuedFetch(`${DB}/pixels.json`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patchBody)
@@ -2438,8 +2494,7 @@
     }
   }
 
-  // Перехоплюємо глобальну putData верхнього скрипта, щоб запити на /pixels/... йшли через безпечну чергу
-  const origPutData = typeof window.putData === "function" ? window.putData : null;
+  // Перехватываем putData из верхнего скрипта
   window.putData = function(path, payload) {
     if (typeof path === "string" && path.startsWith("pixels/")) {
       if (payload && typeof payload.x === "number" && typeof payload.y === "number") {
@@ -2447,14 +2502,14 @@
       }
       return Promise.resolve(null);
     }
-    if (origPutData) {
-      return enqueueFetch(`${DB}/${path}.json`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
+    if (typeof path === "string" && path.includes("min controls")) {
+      return Promise.resolve(null);
     }
-    return Promise.resolve(null);
+    return runQueuedFetch(`${DB}/${path}.json`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
   };
 
   function getChunkKey(cx, cy) {
@@ -2889,7 +2944,7 @@
     }
 
     const now = performance.now();
-    if (minimapDirty && now - lastMinimapTime > 300 && typeof renderMinimap === "function") {
+    if (minimapDirty && now - lastMinimapTime > 400 && typeof renderMinimap === "function") {
       minimapDirty = false;
       lastMinimapTime = now;
       try { renderMinimap(); } catch (e) {}
@@ -2951,7 +3006,7 @@
       if (typeof saveLocalDraw === "function") {
         try { saveLocalDraw(); } catch (e) {}
       }
-    }, 800);
+    }, 900);
   }
 
   const cvsEl = document.getElementById("canvas");
@@ -3068,12 +3123,12 @@
   let pulling = false;
 
   async function pullCloud() {
-    if (pulling || Date.now() < authBlockedUntil) return;
-    if (pendingCloudPixels.size > 0 || fetchQueue.length > 6) return;
+    if (pulling || Date.now() < authBlockedUntil || Date.now() < resourceBackoffUntil) return;
+    if (pendingCloudPixels.size > 0 || fetchQueue.length > 4) return;
 
     pulling = true;
     try {
-      const res = await enqueueFetch(`${DB}/pixels.json`, { cache: "no-store" });
+      const res = await runQueuedFetch(`${DB}/pixels.json`, { cache: "no-store" });
       if (!res || !res.ok) return;
       const pixels = await res.json();
       if (!pixels || typeof pixels !== "object") return;
@@ -3117,8 +3172,8 @@
     bindCameraEvents();
     bindAdminBrushControls();
     fitMapToScreen();
-    pullCloud();
-    setInterval(pullCloud, 7000);
+    setTimeout(pullCloud, 1200);
+    setInterval(pullCloud, 8000);
   });
 })();
 </script>
