@@ -2295,10 +2295,10 @@
   const OWNER_NICKS = new Set(["fredsave7", "joar"]);
   const DB = "https://pixel-world-8cb3c-default-rtdb.europe-west1.firebasedatabase.app";
 
-  // 51840x25920 и стартовый масштаб в 1.5 раза меньше предыдущего (4 / 1.5)
+  // 51840x25920 та стартовий масштаб зменшений ще в 1.5 раза
   const W = 51840;
   const H = 25920;
-  const INITIAL_ZOOM_MULT = 4 / 1.5;
+  const INITIAL_ZOOM_MULT = (4 / 1.5) / 1.5;
 
   const CHUNK_SIZE = 256;
   const MAX_BASE_CHUNKS_IN_RAM = 120;
@@ -2311,7 +2311,7 @@
   window.GRID_W = W;
   window.GRID_H = H;
 
-  if (typeof scale === "undefined") window.scale = 0.32 / 1.5;
+  if (typeof scale === "undefined") window.scale = (0.32 / 1.5) / 1.5;
   if (typeof offsetX === "undefined") window.offsetX = 0;
   if (typeof offsetY === "undefined") window.offsetY = 0;
 
@@ -2320,7 +2320,7 @@
   let lastBaseSourceVersion = "";
   const recentLocalEdits = new Map();
 
-  // Жёсткий контроль сети проти net::ERR_INSUFFICIENT_RESOURCES
+  // Жорсткий контроль мережі проти net::ERR_INSUFFICIENT_RESOURCES
   const nativeFetch = window.fetch.bind(window);
   let activeFetches = 0;
   const MAX_CONCURRENT_FETCHES = 2;
