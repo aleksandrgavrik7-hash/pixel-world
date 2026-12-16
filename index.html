@@ -2295,23 +2295,23 @@
   const OWNER_NICKS = new Set(["fredsave7", "joar"]);
   const DB = "https://pixel-world-8cb3c-default-rtdb.europe-west1.firebasedatabase.app";
 
-  // 51840x25920 та масштаб у 2 рази більший
+  // 51840x25920 та стартовий масштаб ще у 2 рази більший (разом 4x від базового fit)
   const W = 51840;
   const H = 25920;
-  const INITIAL_ZOOM_MULT = 2;
+  const INITIAL_ZOOM_MULT = 4;
 
   const CHUNK_SIZE = 256;
   const MAX_BASE_CHUNKS_IN_RAM = 120;
 
   const MIN_SCALE = 0.02;
-  const MAX_SCALE = 256;
+  const MAX_SCALE = 512;
 
   window.WORLD_W = W;
   window.WORLD_H = H;
   window.GRID_W = W;
   window.GRID_H = H;
 
-  if (typeof scale === "undefined") window.scale = 0.16;
+  if (typeof scale === "undefined") window.scale = 0.32;
   if (typeof offsetX === "undefined") window.offsetX = 0;
   if (typeof offsetY === "undefined") window.offsetY = 0;
 
@@ -2495,7 +2495,6 @@
     }
   }
 
-  // Глобальні хуки для безпечної роботи верхніх функцій putData / getData
   window.__queuePixelPatch = queueCloudPixelItem;
   window.__enqueueFirebaseRequest = runQueuedFetch;
 
