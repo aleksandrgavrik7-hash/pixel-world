@@ -2073,5 +2073,221 @@
     initOnlineSync();
     loadRealWorldMap();
   </script>
+  <script>
+(() => {
+  const DB = "https://pixel-world-8cb3c-default-rtdb.europe-west1.firebasedatabase.app";
+
+  function putData(path, val) {
+    return fetch(`${DB}/${path}.json`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(val)
+    })
+      .then((r) => {
+        if (!r.ok) console.warn("Firebase HTTP:", r.status, path);
+        return r.ok ? r.json() : null;
+      })
+      .catch((e) => {
+        console.error("Firebase fetch error:", path, e);
+        return null;
+      });
+  }
+
+  function getData(path) {
+    return fetch(`${DB}/${path}.json`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+  }
+
+  function currentNick() {
+    if (typeof playerNick === "string" && playerNick.trim() && playerNick.trim() !== "—") {
+      return playerNick.trim();
+    }
+    const el = document.getElementById("hudNick");
+    if (el && el.textContent && el.textContent.trim() && el.textContent.trim() !== "—") {
+      return el.textContent.trim();
+    }
+    return "Гравець";
+  }
+
+  function safeKey(s) {
+    return String(s || "guest").trim().replace(/[.#$/\[\]]/g, "_");
+  }
+
+  function recordPixel(x, y, color, erase) {
+    const px = Math.floor(Number(x));
+    const py = Math.floor(Number(y));
+    if (!Number.isFinite(px) || !Number.isFinite(py) || px < 0 || py < 0) return;
+
+    const nick = currentNick();
+    const isAdminNow =
+      (typeof isAdminAccount !== "undefined" && Boolean(isAdminAccount)) ||
+      (typeof adminStealthMode !== "undefined" && Boolean(adminStealthMode)) ||
+      nick === "Joar";
+    const ts = Date.now();
+    const hex = typeof color === "string" && color.startsWith("#") ? color : "#FFFFFF";
+
+    if (!isAdminNow && typeof pixelHistory !== "undefined" && Array.isArray(pixelHistory)) {
+      const prev = pixelHistory[pixelHistory.length - 1];
+      if (!prev || prev.x !== px || prev.y !== py || Math.abs(ts - (prev.ts || 0)) > 120) {
+        pixelHistory.push({
+          nick,
+          x: px,
+          y: py,
+          color: hex,
+          erase: Boolean(erase),
+          isAdmin: false,
+          ts
+        });
+        if (pixelHistory.length > 150) pixelHistory = pixelHistory.slice(-150);
+        if (typeof pushAuditEvent === "function") {
+          pushAuditEvent(`${nick} ${erase ? "стер" : "поставив"} піксель (${px}, ${py})`);
+        }
+        if (typeof renderSweatIntel === "function") renderSweatIntel();
+      }
+    }
+
+    putData(`pixels/${px}_${py}`, {
+      x: px,
+      y: py,
+      color: hex,
+      erase: Boolean(erase),
+      nick,
+      ts,
+      isAdmin: isAdminNow
+    });
+
+    if (!isAdminNow && nick !== "Гравець") {
+      putData(`players/${safeKey(nick)}`, {
+        nick,
+        placedCount: typeof placedCount === "number" ? placedCount : 0,
+        charges: typeof charges === "number" ? charges : 20,
+        updatedAt: ts
+      });
+    }
+  }
+
+  let busy = false;
+  if (typeof drawCtx !== "undefined" && drawCtx) {
+    const fRect = drawCtx.fillRect.bind(drawCtx);
+    const cRect = drawCtx.clearRect.bind(drawCtx);
+
+    drawCtx.fillRect = function(x, y, w, h) {
+      const out = fRect(x, y, w, h);
+      if (!busy && w === 1 && h === 1) {
+        recordPixel(x, y, typeof drawCtx.fillStyle === "string" ? drawCtx.fillStyle : "#FFFFFF", false);
+      }
+      return out;
+    };
+
+    drawCtx.clearRect = function(x, y, w, h) {
+      const out = cRect(x, y, w, h);
+      if (!busy && w === 1 && h === 1) {
+        recordPixel(x, y, "#495057", true);
+      }
+      return out;
+    };
+  }
+
+  const prevBroadcast = typeof window.broadcastEvent === "function" ? window.broadcastEvent : null;
+  window.broadcastEvent = function(msg) {
+    if (typeof channel !== "undefined" && channel) {
+      try { channel.postMessage(msg); } catch (e) {}
+    }
+    if (prevBroadcast) {
+      try { prevBroadcast(msg); } catch (e) {}
+    }
+    if (!msg || !msg.type) return;
+    if (msg.type === "pixel" && msg.payload) {
+      recordPixel(msg.payload.x, msg.payload.y, msg.payload.color, msg.payload.erase);
+    } else if (msg.type === "states_sync") {
+      putData("states", msg.statesMap || {});
+    } else if (msg.type === "state_invite" && msg.payload) {
+      putData(`invites/${msg.payload.id || Date.now()}`, msg.payload);
+    } else if (msg.type === "admin_sync" && msg.payload) {
+      putData("admin_controls", msg.payload);
+    }
+  };
+
+  async function pullCloud() {
+    if (busy) return;
+    busy = true;
+    try {
+      const [pixels, states, admin] = await Promise.all([
+        getData("pixels"),
+        getData("states"),
+        getData("admin_controls")
+      ]);
+
+      let redraw = false;
+      if (pixels && typeof pixels === "object" && typeof drawCtx !== "undefined") {
+        drawCtx.imageSmoothingEnabled = false;
+        const items = Object.values(pixels)
+          .filter((p) => p && typeof p.x === "number" && typeof p.y === "number")
+          .sort((a, b) => (a.ts || 0) - (b.ts || 0));
+
+        for (const p of items) {
+          if (p.erase) drawCtx.clearRect(p.x, p.y, 1, 1);
+          else if (p.color) {
+            drawCtx.fillStyle = p.color;
+            drawCtx.fillRect(p.x, p.y, 1, 1);
+          }
+          redraw = true;
+
+          if (!p.isAdmin && p.nick && p.nick !== "Joar" && typeof pixelHistory !== "undefined") {
+            const exists = pixelHistory.some(
+              (h) => h.x === p.x && h.y === p.y && Math.abs((h.ts || 0) - (p.ts || 0)) < 1000
+            );
+            if (!exists) {
+              pixelHistory.push({
+                nick: p.nick,
+                x: p.x,
+                y: p.y,
+                color: p.color || "#FFFFFF",
+                erase: Boolean(p.erase),
+                isAdmin: false,
+                ts: p.ts || Date.now()
+              });
+            }
+          }
+        }
+      }
+
+      if (states && typeof states === "object" && typeof statesMap !== "undefined") {
+        if (JSON.stringify(statesMap) !== JSON.stringify(states)) {
+          statesMap = states;
+          if (typeof renderStatesList === "function") renderStatesList();
+        }
+      }
+
+      if (admin && typeof admin === "object") {
+        if (Array.isArray(admin.bannedNicks) && typeof bannedNicks !== "undefined") {
+          bannedNicks = admin.bannedNicks;
+        }
+        if (admin.grantedRankByNick && typeof grantedRankByNick !== "undefined") {
+          grantedRankByNick = admin.grantedRankByNick;
+        }
+        if (typeof renderAdminPanel === "function") renderAdminPanel();
+      }
+
+      if (redraw) {
+        if (typeof saveLocalDraw === "function") saveLocalDraw();
+        if (typeof renderSweatIntel === "function") renderSweatIntel();
+        if (typeof render === "function") render();
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  window.addEventListener("load", () => {
+    putData("ping", { ok: true, time: Date.now() }).then((res) => {
+      if (res) console.log("Firebase OK!");
+    });
+    pullCloud();
+    setInterval(pullCloud, 2500);
+  });
+})();
+</script>
 </body>
 </html>
