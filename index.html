@@ -2295,14 +2295,12 @@
   const OWNER_NICKS = new Set(["fredsave7", "joar"]);
   const DB = "https://pixel-world-8cb3c-default-rtdb.europe-west1.firebasedatabase.app";
 
-  // 51840x25920 та стартовий масштаб зменшений ще в 1.5 раза
   const W = 51840;
   const H = 25920;
-  const INITIAL_ZOOM_MULT = (4 / 1.5) / 1.5;
+  const INITIAL_ZOOM_MULT = ((4 / 1.5) / 1.5) / 2;
 
   const CHUNK_SIZE = 256;
-  const MAX_BASE_CHUNKS_IN_RAM = 120;
-
+  const MAX_BASE_CHUNKS = 120;
   const MIN_SCALE = 0.02;
   const MAX_SCALE = 512;
 
@@ -2311,880 +2309,500 @@
   window.GRID_W = W;
   window.GRID_H = H;
 
-  if (typeof scale === "undefined") window.scale = (0.32 / 1.5) / 1.5;
+  if (typeof scale === "undefined") window.scale = ((0.32 / 1.5) / 1.5) / 2;
   if (typeof offsetX === "undefined") window.offsetX = 0;
   if (typeof offsetY === "undefined") window.offsetY = 0;
 
-  const drawChunkCache = new Map();
-  const baseChunkCache = new Map();
-  let lastBaseSourceVersion = "";
-  const recentLocalEdits = new Map();
+  const drawChunks = new Map();
+  const baseChunks = new Map();
+  const recentEdits = new Map();
+  let lastBaseVer = "";
 
-  // Жорсткий контроль мережі проти net::ERR_INSUFFICIENT_RESOURCES
+  // --- Мережева черга та анти-спам ---
   const nativeFetch = window.fetch.bind(window);
   let activeFetches = 0;
-  const MAX_CONCURRENT_FETCHES = 2;
-  const MAX_QUEUE_SIZE = 40;
-  const fetchQueue = [];
-  let authBlockedUntil = 0;
-  let resourceBackoffUntil = 0;
-  const lastEndpointPullTime = new Map();
+  const MAX_CONCURRENT = 2;
+  const queue = [];
+  let blockUntil = 0;
+  const lastPullAt = new Map();
 
-  function makeEmptyJsonResponse(status = 200) {
-    return Promise.resolve(new Response("null", {
-      status,
-      headers: { "Content-Type": "application/json" }
-    }));
-  }
+  const emptyJson = () => Promise.resolve(new Response("null", {
+    status: 200,
+    headers: { "Content-Type": "application/json" }
+  }));
 
-  function runQueuedFetch(input, init) {
+  function queuedFetch(url, init) {
     return new Promise((resolve) => {
-      const now = Date.now();
-      if (now < authBlockedUntil || now < resourceBackoffUntil) {
-        resolve(makeEmptyJsonResponse(200));
-        return;
-      }
-
-      if (fetchQueue.length >= MAX_QUEUE_SIZE) {
-        resolve(makeEmptyJsonResponse(200));
-        return;
-      }
-
-      fetchQueue.push({ input, init, resolve });
-      pumpFetchQueue();
+      if (Date.now() < blockUntil || queue.length >= 40) return resolve(emptyJson());
+      queue.push({ url, init, resolve });
+      pumpQueue();
     });
   }
 
-  function pumpFetchQueue() {
-    while (activeFetches < MAX_CONCURRENT_FETCHES && fetchQueue.length > 0) {
-      const now = Date.now();
-      if (now < authBlockedUntil || now < resourceBackoffUntil) {
-        const item = fetchQueue.shift();
-        if (item) item.resolve(makeEmptyJsonResponse(200));
+  function pumpQueue() {
+    while (activeFetches < MAX_CONCURRENT && queue.length > 0) {
+      if (Date.now() < blockUntil) {
+        const dropped = queue.shift();
+        if (dropped) dropped.resolve(emptyJson());
         continue;
       }
-
-      const job = fetchQueue.shift();
+      const job = queue.shift();
       if (!job) break;
       activeFetches++;
-
-      nativeFetch(job.input, job.init)
+      nativeFetch(job.url, job.init)
         .then((res) => {
-          if (res && (res.status === 401 || res.status === 403)) {
-            authBlockedUntil = Date.now() + 30000;
-          }
-          job.resolve(res);
+          if (res && (res.status === 401 || res.status === 403)) blockUntil = Date.now() + 30000;
+          resolveSafe(job.resolve, res);
         })
-        .catch((err) => {
-          const msg = String(err && err.message ? err.message : err);
-          if (msg.includes("INSUFFICIENT_RESOURCES") || msg.includes("Failed to fetch")) {
-            resourceBackoffUntil = Date.now() + 2500;
-          }
-          job.resolve(makeEmptyJsonResponse(200));
+        .catch(() => {
+          blockUntil = Date.now() + 2000;
+          resolveSafe(job.resolve, emptyJson());
         })
         .finally(() => {
           activeFetches--;
-          if (fetchQueue.length > 0) {
-            setTimeout(pumpFetchQueue, 80);
-          }
+          if (queue.length > 0) setTimeout(pumpQueue, 80);
         });
     }
   }
 
+  function resolveSafe(fn, val) {
+    try { fn(val); } catch (e) {}
+  }
+
   window.fetch = function(input, init) {
     const url = typeof input === "string" ? input : (input && input.url ? input.url : "");
-    if (!url.includes("firebasedatabase.app")) {
-      return nativeFetch(input, init);
-    }
+    if (!url.includes("firebasedatabase.app")) return nativeFetch(input, init);
+    if (/min(%20|\s)controls\.json|admin_controls\.json/i.test(url)) return emptyJson();
 
     const method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
-
-    if (
-      url.includes("min%20controls.json") ||
-      url.includes("min controls.json") ||
-      url.includes("admin_controls.json")
-    ) {
-      return makeEmptyJsonResponse(200);
-    }
-
     if (method === "GET") {
-      const cleanUrl = url.split("?")[0];
-      const isStates = cleanUrl.endsWith("/states.json");
-      const isPixels = cleanUrl.endsWith("/pixels.json");
-
-      if (isStates || isPixels) {
+      const clean = url.split("?")[0];
+      if (clean.endsWith("/states.json") || clean.endsWith("/pixels.json")) {
         const now = Date.now();
-        const prev = lastEndpointPullTime.get(cleanUrl) || 0;
-        if (now - prev < 5000 || activeFetches >= MAX_CONCURRENT_FETCHES) {
-          return makeEmptyJsonResponse(200);
-        }
-        lastEndpointPullTime.set(cleanUrl, now);
+        if (now - (lastPullAt.get(clean) || 0) < 5000 || activeFetches >= MAX_CONCURRENT) return emptyJson();
+        lastPullAt.set(clean, now);
       }
     }
-
-    return runQueuedFetch(input, init);
+    return queuedFetch(input, init);
   };
 
-  // Батч-черга запису пікселів у Firebase через PATCH
-  const pendingCloudPixels = new Map();
-  let cloudFlushTimer = null;
-  let lastSeenTs = 0;
+  // --- Батч-запис пікселів ---
+  const pendingPatch = new Map();
+  let patchTimer = null;
+  let lastTs = 0;
 
-  function queueCloudPixelItem(x, y, color, erase = false, tsOverride = null) {
-    const now = tsOverride || Date.now();
-    if (now > lastSeenTs) lastSeenTs = now;
+  function queuePixel(x, y, color, erase = false, tsOverride = null) {
+    if (x < 0 || y < 0 || x >= W || y >= H) return;
+    const ts = tsOverride || Date.now();
+    if (ts > lastTs) lastTs = ts;
     const key = `${x}_${y}`;
     const finalColor = erase ? null : (color || "#FA5252");
 
-    pendingCloudPixels.set(key, {
-      x,
-      y,
-      color: finalColor,
-      erase: Boolean(erase),
-      ts: now
-    });
+    pendingPatch.set(key, { x, y, color: finalColor, erase: Boolean(erase), ts });
+    recentEdits.set(key, { ts, protectUntil: ts + 25000 });
 
-    recentLocalEdits.set(key, {
-      color: finalColor,
-      erase: Boolean(erase),
-      ts: now,
-      protectUntil: now + 25000
-    });
+    if (!patchTimer) patchTimer = setTimeout(flushPatch, 300);
+  }
 
-    if (!cloudFlushTimer) {
-      cloudFlushTimer = setTimeout(flushCloudPixels, 350);
+  function queueRect(cx, cy, w, h, color, erase = false) {
+    const rw = Math.max(1, Math.floor(w || 1));
+    const rh = Math.max(1, Math.floor(h || 1));
+    const x0 = Math.max(0, cx - Math.floor(rw / 2));
+    const y0 = Math.max(0, cy - Math.floor(rh / 2));
+    const x1 = Math.min(W - 1, x0 + rw - 1);
+    const y1 = Math.min(H - 1, y0 + rh - 1);
+    const ts = Date.now();
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) queuePixel(x, y, color, erase, ts);
     }
   }
 
-  function queueCloudRect(centerX, centerY, widthPx, heightPx, color, erase = false) {
-    const w = Math.max(1, Math.floor(widthPx || 1));
-    const h = Math.max(1, Math.floor(heightPx || 1));
-    const startX = Math.max(0, centerX - Math.floor(w / 2));
-    const startY = Math.max(0, centerY - Math.floor(h / 2));
-    const endX = Math.min(W - 1, startX + w - 1);
-    const endY = Math.min(H - 1, startY + h - 1);
-    const now = Date.now();
+  function flushPatch() {
+    patchTimer = null;
+    if (pendingPatch.size === 0) return;
+    const entries = Array.from(pendingPatch.entries());
+    pendingPatch.clear();
 
-    for (let y = startY; y <= endY; y++) {
-      for (let x = startX; x <= endX; x++) {
-        queueCloudPixelItem(x, y, color, erase, now);
-      }
-    }
-  }
-
-  function flushCloudPixels() {
-    cloudFlushTimer = null;
-    if (pendingCloudPixels.size === 0) return;
-
-    const entries = Array.from(pendingCloudPixels.entries());
-    pendingCloudPixels.clear();
-
-    const BATCH_SIZE = 300;
-    for (let i = 0; i < entries.length; i += BATCH_SIZE) {
-      const slice = entries.slice(i, i + BATCH_SIZE);
-      const patchBody = {};
-      for (const [k, v] of slice) {
-        patchBody[k] = v;
-      }
-
-      runQueuedFetch(`${DB}/pixels.json`, {
+    for (let i = 0; i < entries.length; i += 300) {
+      const body = {};
+      for (const [k, v] of entries.slice(i, i + 300)) body[k] = v;
+      queuedFetch(`${DB}/pixels.json`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patchBody)
+        body: JSON.stringify(body)
       });
     }
   }
 
-  window.__queuePixelPatch = queueCloudPixelItem;
-  window.__enqueueFirebaseRequest = runQueuedFetch;
-
-  window.putData = function(path, payload) {
+  window.putData = function(path, val) {
     const p = String(path || "");
-    if (p.startsWith("pixels/") && payload && typeof payload.x === "number" && typeof payload.y === "number") {
-      queueCloudPixelItem(payload.x, payload.y, payload.color, Boolean(payload.erase), payload.ts);
+    if (p.startsWith("pixels/") && val && typeof val.x === "number" && typeof val.y === "number") {
+      queuePixel(val.x, val.y, val.color, Boolean(val.erase), val.ts);
       return Promise.resolve(null);
     }
-    if (p.includes("min controls") || p.includes("admin_controls")) {
-      return Promise.resolve(null);
-    }
-    return runQueuedFetch(`${DB}/${p}.json`, {
+    if (/min controls|admin_controls/i.test(p)) return Promise.resolve(null);
+    return queuedFetch(`${DB}/${p}.json`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(val)
     }).then((r) => (r && r.ok ? r.json() : null)).catch(() => null);
   };
 
   window.getData = function(path) {
     const p = String(path || "");
-    if (!p) return Promise.resolve(null);
-    if (p.includes("min controls") || p.includes("admin_controls")) {
-      return Promise.resolve(null);
-    }
-    return runQueuedFetch(`${DB}/${p}.json`, { cache: "no-store" })
+    if (!p || /min controls|admin_controls/i.test(p)) return Promise.resolve(null);
+    return queuedFetch(`${DB}/${p}.json`, { cache: "no-store" })
       .then((r) => (r && r.ok ? r.json() : null))
       .catch(() => null);
   };
 
-  function getChunkKey(cx, cy) {
-    return `${cx}_${cy}`;
-  }
+  // --- Чанки 256x256 та малювання ---
+  const ck = (cx, cy) => `${cx}_${cy}`;
 
-  function getOrBuildBaseChunk(cx, cy) {
-    if (typeof baseMapCanvas === "undefined" || !baseMapCanvas || !baseMapCanvas.width || !baseMapCanvas.height) {
-      return null;
+  function getBaseChunk(cx, cy) {
+    if (typeof baseMapCanvas === "undefined" || !baseMapCanvas || !baseMapCanvas.width || !baseMapCanvas.height) return null;
+    const sw = baseMapCanvas.width;
+    const sh = baseMapCanvas.height;
+    const ver = `${sw}x${sh}`;
+    if (ver !== lastBaseVer) {
+      baseChunks.clear();
+      lastBaseVer = ver;
     }
 
-    const srcW = baseMapCanvas.width;
-    const srcH = baseMapCanvas.height;
-    const ver = `${srcW}x${srcH}`;
-    if (ver !== lastBaseSourceVersion) {
-      baseChunkCache.clear();
-      lastBaseSourceVersion = ver;
+    const key = ck(cx, cy);
+    if (baseChunks.has(key)) {
+      const cnv = baseChunks.get(key);
+      baseChunks.delete(key);
+      baseChunks.set(key, cnv);
+      return cnv;
     }
 
-    const key = getChunkKey(cx, cy);
-    if (baseChunkCache.has(key)) {
-      const existing = baseChunkCache.get(key);
-      baseChunkCache.delete(key);
-      baseChunkCache.set(key, existing);
-      return existing;
-    }
+    const wx0 = cx * CHUNK_SIZE;
+    const wy0 = cy * CHUNK_SIZE;
+    const dw = Math.min(CHUNK_SIZE, W - wx0);
+    const dh = Math.min(CHUNK_SIZE, H - wy0);
+    const rx = W / sw;
+    const ry = H / sh;
+
+    const sx0 = Math.max(0, Math.floor(wx0 / rx) - 2);
+    const sy0 = Math.max(0, Math.floor(wy0 / ry) - 2);
+    const sx1 = Math.min(sw, Math.ceil((wx0 + dw) / rx) + 2);
+    const sy1 = Math.min(sh, Math.ceil((wy0 + dh) / ry) + 2);
+    const sW = sx1 - sx0;
+    const sH = sy1 - sy0;
+    if (sW <= 0 || sH <= 0) return null;
+
+    let src;
+    try { src = baseMapCanvas.getContext("2d").getImageData(sx0, sy0, sW, sH).data; } catch (e) { return null; }
 
     const cnv = document.createElement("canvas");
     cnv.width = CHUNK_SIZE;
     cnv.height = CHUNK_SIZE;
     const ctx = cnv.getContext("2d");
-    if (!ctx) return null;
-    ctx.imageSmoothingEnabled = false;
-
-    const worldStartX = cx * CHUNK_SIZE;
-    const worldStartY = cy * CHUNK_SIZE;
-    const drawW = Math.min(CHUNK_SIZE, W - worldStartX);
-    const drawH = Math.min(CHUNK_SIZE, H - worldStartY);
-
-    const ratioX = W / srcW;
-    const ratioY = H / srcH;
-
-    const srcX0 = Math.max(0, Math.floor(worldStartX / ratioX) - 2);
-    const srcY0 = Math.max(0, Math.floor(worldStartY / ratioY) - 2);
-    const srcX1 = Math.min(srcW, Math.ceil((worldStartX + drawW) / ratioX) + 2);
-    const srcY1 = Math.min(srcH, Math.ceil((worldStartY + drawH) / ratioY) + 2);
-    const sampleW = srcX1 - srcX0;
-    const sampleH = srcY1 - srcY0;
-
-    if (sampleW <= 0 || sampleH <= 0) return null;
-
-    const srcCtx = baseMapCanvas.getContext("2d");
-    if (!srcCtx) return null;
-
-    let srcData;
-    try {
-      srcData = srcCtx.getImageData(srcX0, srcY0, sampleW, sampleH).data;
-    } catch (e) {
-      return null;
-    }
-
-    const outImg = ctx.createImageData(drawW, drawH);
+    const outImg = ctx.createImageData(dw, dh);
     const out = outImg.data;
 
-    for (let ly = 0; ly < drawH; ly++) {
-      const wy = worldStartY + ly;
-      const fy = (wy + 0.5) / ratioY - 0.5 - srcY0;
-      const y0 = Math.max(0, Math.min(sampleH - 1, Math.floor(fy)));
-      const y1 = Math.max(0, Math.min(sampleH - 1, y0 + 1));
+    for (let ly = 0; ly < dh; ly++) {
+      const fy = (wy0 + ly + 0.5) / ry - 0.5 - sy0;
+      const y0 = Math.max(0, Math.min(sH - 1, Math.floor(fy)));
+      const y1 = Math.max(0, Math.min(sH - 1, y0 + 1));
       const ty = Math.max(0, Math.min(1, fy - y0));
 
-      for (let lx = 0; lx < drawW; lx++) {
-        const wx = worldStartX + lx;
-        const fx = (wx + 0.5) / ratioX - 0.5 - srcX0;
-        const x0 = Math.max(0, Math.min(sampleW - 1, Math.floor(fx)));
-        const x1 = Math.max(0, Math.min(sampleW - 1, x0 + 1));
+      for (let lx = 0; lx < dw; lx++) {
+        const fx = (wx0 + lx + 0.5) / rx - 0.5 - sx0;
+        const x0 = Math.max(0, Math.min(sW - 1, Math.floor(fx)));
+        const x1 = Math.max(0, Math.min(sW - 1, x0 + 1));
         const tx = Math.max(0, Math.min(1, fx - x0));
 
-        const i00 = (y0 * sampleW + x0) * 4;
-        const i10 = (y0 * sampleW + x1) * 4;
-        const i01 = (y1 * sampleW + x0) * 4;
-        const i11 = (y1 * sampleW + x1) * 4;
+        const i00 = (y0 * sW + x0) * 4;
+        const i10 = (y0 * sW + x1) * 4;
+        const i01 = (y1 * sW + x0) * 4;
+        const i11 = (y1 * sW + x1) * 4;
 
-        const b00 = srcData[i00] + srcData[i00 + 1] + srcData[i00 + 2];
-        const b10 = srcData[i10] + srcData[i10 + 1] + srcData[i10 + 2];
-        const b01 = srcData[i01] + srcData[i01 + 1] + srcData[i01 + 2];
-        const b11 = srcData[i11] + srcData[i11 + 1] + srcData[i11 + 2];
+        const b00 = src[i00] + src[i00 + 1] + src[i00 + 2];
+        const b10 = src[i10] + src[i10 + 1] + src[i10 + 2];
+        const b01 = src[i01] + src[i01 + 1] + src[i01 + 2];
+        const b11 = src[i11] + src[i11 + 1] + src[i11 + 2];
 
-        const isUniform = (b00 === b10 && b00 === b01 && b00 === b11);
-        let pickIdx = i00;
-
-        if (!isUniform) {
-          const top = b00 * (1 - tx) + b10 * tx;
-          const bot = b01 * (1 - tx) + b11 * tx;
-          const lum = top * (1 - ty) + bot * ty;
+        let pick = i00;
+        if (!(b00 === b10 && b00 === b01 && b00 === b11)) {
+          const lum = ((b00 * (1 - tx) + b10 * tx) * (1 - ty)) + ((b01 * (1 - tx) + b11 * tx) * ty);
           const wantDark = lum < 382;
-
-          const candidates = [
-            { idx: i00, b: b00 },
-            { idx: i10, b: b10 },
-            { idx: i01, b: b01 },
-            { idx: i11, b: b11 }
-          ];
-          candidates.sort((a, b) => wantDark ? (a.b - b.b) : (b.b - a.b));
-          pickIdx = candidates[0].idx;
+          const opts = [{ idx: i00, b: b00 }, { idx: i10, b: b10 }, { idx: i01, b: b01 }, { idx: i11, b: b11 }];
+          opts.sort((a, b) => wantDark ? (a.b - b.b) : (b.b - a.b));
+          pick = opts[0].idx;
         }
 
-        const outIdx = (ly * drawW + lx) * 4;
-        out[outIdx] = srcData[pickIdx];
-        out[outIdx + 1] = srcData[pickIdx + 1];
-        out[outIdx + 2] = srcData[pickIdx + 2];
-        out[outIdx + 3] = srcData[pickIdx + 3];
+        const o = (ly * dw + lx) * 4;
+        out[o] = src[pick]; out[o + 1] = src[pick + 1]; out[o + 2] = src[pick + 2]; out[o + 3] = src[pick + 3];
       }
     }
 
     ctx.putImageData(outImg, 0, 0);
-
-    if (baseChunkCache.size >= MAX_BASE_CHUNKS_IN_RAM) {
-      const oldestKey = baseChunkCache.keys().next().value;
-      if (oldestKey) baseChunkCache.delete(oldestKey);
-    }
-    baseChunkCache.set(key, cnv);
+    if (baseChunks.size >= MAX_BASE_CHUNKS) baseChunks.delete(baseChunks.keys().next().value);
+    baseChunks.set(key, cnv);
     return cnv;
   }
 
-  function getOrCreateDrawChunk(cx, cy, createIfMissing = true) {
-    const key = getChunkKey(cx, cy);
-    if (drawChunkCache.has(key)) return drawChunkCache.get(key);
-    if (!createIfMissing) return null;
-
+  function getDrawChunk(cx, cy, create = true) {
+    const key = ck(cx, cy);
+    if (drawChunks.has(key)) return drawChunks.get(key);
+    if (!create) return null;
     const cnv = document.createElement("canvas");
     cnv.width = CHUNK_SIZE;
     cnv.height = CHUNK_SIZE;
-    const ctx = cnv.getContext("2d");
-    if (ctx) ctx.imageSmoothingEnabled = false;
-    drawChunkCache.set(key, cnv);
+    cnv.getContext("2d").imageSmoothingEnabled = false;
+    drawChunks.set(key, cnv);
     return cnv;
   }
 
-  function paintRectFast(centerX, centerY, widthPx, heightPx, colorHex, erase = false) {
-    const w = Math.max(1, Math.floor(widthPx || 1));
-    const h = Math.max(1, Math.floor(heightPx || 1));
-    const startX = Math.max(0, centerX - Math.floor(w / 2));
-    const startY = Math.max(0, centerY - Math.floor(h / 2));
-    const endX = Math.min(W - 1, startX + w - 1);
-    const endY = Math.min(H - 1, startY + h - 1);
+  function paintRect(cx, cy, w, h, color, erase = false) {
+    const rw = Math.max(1, Math.floor(w || 1));
+    const rh = Math.max(1, Math.floor(h || 1));
+    const x0 = Math.max(0, cx - Math.floor(rw / 2));
+    const y0 = Math.max(0, cy - Math.floor(rh / 2));
+    const x1 = Math.min(W - 1, x0 + rw - 1);
+    const y1 = Math.min(H - 1, y0 + rh - 1);
+    if (x0 > x1 || y0 > y1) return;
 
-    if (startX > endX || startY > endY) return;
-
-    const minCx = Math.floor(startX / CHUNK_SIZE);
-    const maxCx = Math.floor(endX / CHUNK_SIZE);
-    const minCy = Math.floor(startY / CHUNK_SIZE);
-    const maxCy = Math.floor(endY / CHUNK_SIZE);
-
-    for (let cy = minCy; cy <= maxCy; cy++) {
-      for (let cx = minCx; cx <= maxCx; cx++) {
-        const chunkWorldX = cx * CHUNK_SIZE;
-        const chunkWorldY = cy * CHUNK_SIZE;
-
-        const rx0 = Math.max(startX, chunkWorldX) - chunkWorldX;
-        const ry0 = Math.max(startY, chunkWorldY) - chunkWorldY;
-        const rx1 = Math.min(endX, chunkWorldX + CHUNK_SIZE - 1) - chunkWorldX;
-        const ry1 = Math.min(endY, chunkWorldY + CHUNK_SIZE - 1) - chunkWorldY;
-        const rw = rx1 - rx0 + 1;
-        const rh = ry1 - ry0 + 1;
-
-        if (rw <= 0 || rh <= 0) continue;
+    for (let cyi = Math.floor(y0 / CHUNK_SIZE); cyi <= Math.floor(y1 / CHUNK_SIZE); cyi++) {
+      for (let cxi = Math.floor(x0 / CHUNK_SIZE); cxi <= Math.floor(x1 / CHUNK_SIZE); cxi++) {
+        const wx = cxi * CHUNK_SIZE;
+        const wy = cyi * CHUNK_SIZE;
+        const rx = Math.max(x0, wx) - wx;
+        const ry = Math.max(y0, wy) - wy;
+        const cw = Math.min(x1, wx + CHUNK_SIZE - 1) - wx - rx + 1;
+        const ch = Math.min(y1, wy + CHUNK_SIZE - 1) - wy - ry + 1;
+        if (cw <= 0 || ch <= 0) continue;
 
         if (erase) {
-          const existing = getOrCreateDrawChunk(cx, cy, false);
-          if (existing) {
-            const ctx = existing.getContext("2d");
-            if (ctx) ctx.clearRect(rx0, ry0, rw, rh);
-          }
+          const ex = getDrawChunk(cxi, cyi, false);
+          if (ex) ex.getContext("2d").clearRect(rx, ry, cw, ch);
         } else {
-          const cnv = getOrCreateDrawChunk(cx, cy, true);
-          const ctx = cnv ? cnv.getContext("2d") : null;
-          if (ctx) {
-            ctx.imageSmoothingEnabled = false;
-            ctx.fillStyle = colorHex || "#FA5252";
-            ctx.fillRect(rx0, ry0, rw, rh);
-          }
+          const ctx = getDrawChunk(cxi, cyi, true).getContext("2d");
+          ctx.fillStyle = color || "#FA5252";
+          ctx.fillRect(rx, ry, cw, ch);
         }
       }
     }
   }
 
-  function setPixelFast(gx, gy, colorHex, erase = false) {
-    paintRectFast(gx, gy, 1, 1, colorHex, erase);
-  }
-
-  function refreshWorldSizeLabels() {
-    const root = document.body || document.documentElement;
-    if (!root) return;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let node;
-    while ((node = walker.nextNode())) {
-      if (node.nodeValue) {
-        node.nodeValue = node.nodeValue
-          .replace(/4320×2160/g, `${W}×${H}`)
-          .replace(/4320x2160/g, `${W}x${H}`)
-          .replace(/12960×6480/g, `${W}×${H}`)
-          .replace(/12960x6480/g, `${W}x${H}`);
-      }
-    }
-  }
-
-  function getActiveNick() {
+  // --- Адмін-пензлі та права ---
+  function getNick() {
     if (typeof playerNick === "string" && playerNick.trim() && playerNick.trim() !== "—") return playerNick.trim();
-    const hudNick = document.getElementById("hudNick");
-    if (hudNick && hudNick.textContent && hudNick.textContent.trim() && hudNick.textContent.trim() !== "—") return hudNick.textContent.trim();
-    const authInput = document.getElementById("authNickInput");
-    if (authInput && authInput.value && authInput.value.trim()) return authInput.value.trim();
+    const hud = document.getElementById("hudNick");
+    if (hud && hud.textContent && hud.textContent.trim() && hud.textContent.trim() !== "—") return hud.textContent.trim();
     try {
-      const sess = JSON.parse(localStorage.getItem("pw_session_v1") || "{}");
-      if (sess && typeof sess.nick === "string" && sess.nick.trim()) return sess.nick.trim();
+      const s = JSON.parse(localStorage.getItem("pw_session_v1") || "{}");
+      if (s && s.nick) return String(s.nick).trim();
     } catch (e) {}
     return "";
   }
 
-  function isAuthorizedOwner() {
-    return OWNER_NICKS.has(getActiveNick().toLowerCase());
-  }
+  const isOwner = () => OWNER_NICKS.has(getNick().toLowerCase());
 
-  function parseSizeFromText(raw) {
+  function parseStamp(raw) {
     if (!raw) return null;
-    const str = String(raw).toLowerCase();
-    const pair = str.match(/(\d+)\s*[x×х*]\s*(\d+)/);
-    if (pair) {
-      const w = parseInt(pair[1], 10);
-      const h = parseInt(pair[2], 10);
-      if (w > 0 && h > 0 && w <= 128 && h <= 128) return { w, h };
-    }
-    const single = str.match(/(?:^|\b)(\d{1,2})(?:\b|$)/);
-    if (single) {
-      const n = parseInt(single[1], 10);
-      if (n > 0 && n <= 128) return { w: n, h: n };
+    const s = String(raw).toLowerCase();
+    const m = s.match(/(\d+)\s*[x×х*]\s*(\d+)/);
+    if (m) return { w: Math.min(128, Math.max(1, +m[1])), h: Math.min(128, Math.max(1, +m[2])) };
+    const n = s.match(/(?:^|\b)(\d{1,2})(?:\b|$)/);
+    if (n) {
+      const v = Math.min(128, Math.max(1, +n[1]));
+      return { w: v, h: v };
     }
     return null;
   }
 
-  function findBrushSelectElement() {
-    const adminSection = document.getElementById("adminPanelSection");
-    if (!adminSection) return null;
-    const selects = Array.from(adminSection.querySelectorAll("select"));
-    if (selects.length === 0) return null;
-
-    for (const sel of selects) {
-      const optText = Array.from(sel.options || []).map(o => `${o.value} ${o.textContent}`).join(" ");
-      if (/\d+\s*[x×х*]\s*\d+/.test(optText) || /блок|пензел|залив/i.test(optText)) {
-        return sel;
+  function getAdminStamp() {
+    if (!isOwner()) return { w: 1, h: 1 };
+    const sec = document.getElementById("adminPanelSection");
+    if (sec) {
+      for (const sel of sec.querySelectorAll("select")) {
+        const opt = sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+        const p = parseStamp(`${sel.value || ""} ${opt ? opt.textContent : ""}`);
+        if (p) return p;
       }
     }
-    return selects[1] || selects[0] || null;
-  }
-
-  function applyBrushSizeToGlobals(w, h) {
-    if (typeof adminBrushW !== "undefined") adminBrushW = w;
-    if (typeof adminBrushH !== "undefined") adminBrushH = h;
-    if (typeof adminBrushSize !== "undefined") adminBrushSize = Math.max(w, h);
-    if (typeof brushSize !== "undefined") brushSize = Math.max(w, h);
-  }
-
-  function detectAdminStampSize() {
-    if (!isAuthorizedOwner()) return { w: 1, h: 1 };
-
-    const sel = findBrushSelectElement();
-    if (sel) {
-      const opt = sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
-      const parsed = parseSizeFromText(`${sel.value || ""} ${opt ? opt.textContent : ""}`);
-      if (parsed) {
-        applyBrushSizeToGlobals(parsed.w, parsed.h);
-        return parsed;
-      }
-    }
-
-    if (typeof adminBrushW !== "undefined" && typeof adminBrushH !== "undefined") {
-      const w = Number(adminBrushW) || 1;
-      const h = Number(adminBrushH) || 1;
-      if (w > 0 && h > 0) return { w, h };
-    }
-    if (typeof adminBrushSize !== "undefined" && Number(adminBrushSize) > 0) {
-      const s = Number(adminBrushSize);
-      return { w: s, h: s };
-    }
-
+    if (typeof adminBrushSize !== "undefined" && +adminBrushSize > 1) return { w: +adminBrushSize, h: +adminBrushSize };
     return { w: 1, h: 1 };
   }
 
-  function bindAdminBrushControls() {
-    const sel = findBrushSelectElement();
-    if (sel && !sel.dataset.brushSelBound) {
-      sel.dataset.brushSelBound = "1";
-      sel.addEventListener("change", () => {
-        const parsed = detectAdminStampSize();
-        applyBrushSizeToGlobals(parsed.w, parsed.h);
-        scheduleRender(false);
-      });
-    }
-  }
+  // --- Камера та рендер ---
+  let raf = false;
+  let panning = false;
+  let px0 = 0, py0 = 0, ox0 = 0, oy0 = 0;
 
-  let isPanning = false;
-  let panStartX = 0;
-  let panStartY = 0;
-  let panOrigOffsetX = 0;
-  let panOrigOffsetY = 0;
-
-  let rafPending = false;
-  let minimapDirty = true;
-  let lastMinimapTime = 0;
-
-  function scheduleRender(withMinimap = true) {
-    if (withMinimap) minimapDirty = true;
-    if (rafPending) return;
-    rafPending = true;
-    requestAnimationFrame(() => {
-      rafPending = false;
-      drawFrameNow();
-    });
-  }
-
-  function redrawAll() {
-    scheduleRender(true);
-  }
-
-  function drawVisibleWorldChunks(ctx, viewW, viewH) {
-    if (scale <= 0) return;
-
-    const minGx = Math.max(0, Math.floor(-offsetX / scale));
-    const minGy = Math.max(0, Math.floor(-offsetY / scale));
-    const maxGx = Math.min(W - 1, Math.ceil((viewW - offsetX) / scale));
-    const maxGy = Math.min(H - 1, Math.ceil((viewH - offsetY) / scale));
-
-    if (minGx > maxGx || minGy > maxGy) return;
-
-    const startCx = Math.floor(minGx / CHUNK_SIZE);
-    const endCx = Math.floor(maxGx / CHUNK_SIZE);
-    const startCy = Math.floor(minGy / CHUNK_SIZE);
-    const endCy = Math.floor(maxGy / CHUNK_SIZE);
-
-    const visibleChunkCount = (endCx - startCx + 1) * (endCy - startCy + 1);
-    const useDetailedChunks = visibleChunkCount <= 40;
-
-    if (!useDetailedChunks && typeof baseMapCanvas !== "undefined" && baseMapCanvas && baseMapCanvas.width) {
-      ctx.drawImage(baseMapCanvas, offsetX, offsetY, W * scale, H * scale);
-    }
-
-    for (let cy = startCy; cy <= endCy; cy++) {
-      for (let cx = startCx; cx <= endCx; cx++) {
-        const chunkWorldX = cx * CHUNK_SIZE;
-        const chunkWorldY = cy * CHUNK_SIZE;
-        const drawW = Math.min(CHUNK_SIZE, W - chunkWorldX);
-        const drawH = Math.min(CHUNK_SIZE, H - chunkWorldY);
-
-        const dx = offsetX + chunkWorldX * scale;
-        const dy = offsetY + chunkWorldY * scale;
-        const dw = drawW * scale;
-        const dh = drawH * scale;
-
-        if (useDetailedChunks) {
-          const baseCnv = getOrBuildBaseChunk(cx, cy);
-          if (baseCnv) {
-            ctx.drawImage(baseCnv, 0, 0, drawW, drawH, dx, dy, dw, dh);
-          }
-        }
-
-        const drawCnv = drawChunkCache.get(getChunkKey(cx, cy));
-        if (drawCnv) {
-          ctx.drawImage(drawCnv, 0, 0, drawW, drawH, dx, dy, dw, dh);
-        }
-      }
-    }
-  }
-
-  function drawFrameNow() {
-    bindAdminBrushControls();
+  function renderNow() {
     const cvs = document.getElementById("canvas");
     if (!cvs) return;
     const c = cvs.getContext("2d", { alpha: false });
-    if (!c) return;
-
     c.imageSmoothingEnabled = false;
     c.fillStyle = "#0b1724";
     c.fillRect(0, 0, cvs.width, cvs.height);
 
-    const mapX = offsetX;
-    const mapY = offsetY;
-    const mapW = W * scale;
-    const mapH = H * scale;
+    if (scale > 0 && offsetX + W * scale > 0 && offsetX < cvs.width && offsetY + H * scale > 0 && offsetY < cvs.height) {
+      const minX = Math.max(0, Math.floor(-offsetX / scale));
+      const minY = Math.max(0, Math.floor(-offsetY / scale));
+      const maxX = Math.min(W - 1, Math.ceil((cvs.width - offsetX) / scale));
+      const maxY = Math.min(H - 1, Math.ceil((cvs.height - offsetY) / scale));
 
-    if (mapX + mapW > 0 && mapX < cvs.width && mapY + mapH > 0 && mapY < cvs.height) {
-      drawVisibleWorldChunks(c, cvs.width, cvs.height);
+      const cx0 = Math.floor(minX / CHUNK_SIZE), cx1 = Math.floor(maxX / CHUNK_SIZE);
+      const cy0 = Math.floor(minY / CHUNK_SIZE), cy1 = Math.floor(maxY / CHUNK_SIZE);
+      const detailed = ((cx1 - cx0 + 1) * (cy1 - cy0 + 1)) <= 40;
 
-      c.strokeStyle = "rgba(255,255,255,0.25)";
-      c.lineWidth = 1;
-      c.strokeRect(mapX, mapY, mapW, mapH);
-    }
+      if (!detailed && typeof baseMapCanvas !== "undefined" && baseMapCanvas && baseMapCanvas.width) {
+        c.drawImage(baseMapCanvas, offsetX, offsetY, W * scale, H * scale);
+      }
 
-    if (scale >= 12) {
-      const startX = Math.max(0, Math.floor(-offsetX / scale));
-      const endX = Math.min(W, Math.ceil((cvs.width - offsetX) / scale));
-      const startY = Math.max(0, Math.floor(-offsetY / scale));
-      const endY = Math.min(H, Math.ceil((cvs.height - offsetY) / scale));
-
-      if ((endX - startX) * (endY - startY) < 35000) {
-        c.strokeStyle = "rgba(0, 0, 0, 0.25)";
-        c.lineWidth = 1;
-        c.beginPath();
-        for (let x = startX; x <= endX; x++) {
-          const sx = Math.floor(offsetX + x * scale) + 0.5;
-          c.moveTo(sx, Math.max(0, offsetY));
-          c.lineTo(sx, Math.min(cvs.height, offsetY + mapH));
+      for (let cy = cy0; cy <= cy1; cy++) {
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const wx = cx * CHUNK_SIZE, wy = cy * CHUNK_SIZE;
+          const dw = Math.min(CHUNK_SIZE, W - wx), dh = Math.min(CHUNK_SIZE, H - wy);
+          const dx = offsetX + wx * scale, dy = offsetY + wy * scale;
+          if (detailed) {
+            const bc = getBaseChunk(cx, cy);
+            if (bc) c.drawImage(bc, 0, 0, dw, dh, dx, dy, dw * scale, dh * scale);
+          }
+          const dc = drawChunks.get(ck(cx, cy));
+          if (dc) c.drawImage(dc, 0, 0, dw, dh, dx, dy, dw * scale, dh * scale);
         }
-        for (let y = startY; y <= endY; y++) {
-          const sy = Math.floor(offsetY + y * scale) + 0.5;
-          c.moveTo(Math.max(0, offsetX), sy);
-          c.lineTo(Math.min(cvs.width, offsetX + mapW), sy);
-        }
-        c.stroke();
       }
     }
 
     if (typeof hoverCell !== "undefined" && hoverCell) {
-      const stamp = detectAdminStampSize();
-      const halfW = Math.floor(stamp.w / 2);
-      const halfH = Math.floor(stamp.h / 2);
-      const hx = Math.floor(offsetX + (hoverCell.x - halfW) * scale);
-      const hy = Math.floor(offsetY + (hoverCell.y - halfH) * scale);
+      const st = getAdminStamp();
       c.strokeStyle = "#ffbe0b";
       c.lineWidth = Math.max(1.5, Math.min(3, scale * 0.2));
-      c.strokeRect(hx, hy, Math.max(1, scale * stamp.w), Math.max(1, scale * stamp.h));
-    }
-
-    const now = performance.now();
-    if (minimapDirty && now - lastMinimapTime > 400 && typeof renderMinimap === "function") {
-      minimapDirty = false;
-      lastMinimapTime = now;
-      try { renderMinimap(); } catch (e) {}
+      c.strokeRect(
+        Math.floor(offsetX + (hoverCell.x - Math.floor(st.w / 2)) * scale),
+        Math.floor(offsetY + (hoverCell.y - Math.floor(st.h / 2)) * scale),
+        Math.max(1, scale * st.w),
+        Math.max(1, scale * st.h)
+      );
     }
   }
 
-  window.render = function() {
-    scheduleRender(true);
-  };
+  function scheduleRender() {
+    if (raf) return;
+    raf = true;
+    requestAnimationFrame(() => { raf = false; renderNow(); });
+  }
 
-  function fitMapToScreen() {
-    refreshWorldSizeLabels();
+  window.render = scheduleRender;
+
+  function fitScreen() {
     const cvs = document.getElementById("canvas");
     const cw = cvs ? (cvs.width || window.innerWidth) : window.innerWidth;
     const ch = cvs ? (cvs.height || window.innerHeight) : window.innerHeight;
-
-    const fit = Math.min(cw / W, ch / H);
-    scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, fit * 0.94 * INITIAL_ZOOM_MULT));
+    scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, Math.min(cw / W, ch / H) * 0.94 * INITIAL_ZOOM_MULT));
     offsetX = Math.floor((cw - W * scale) / 2);
     offsetY = Math.floor((ch - H * scale) / 2);
-
-    redrawAll();
+    scheduleRender();
   }
 
-  function zoomStepAt(clientX, clientY, factor) {
-    const prevScale = scale;
-    const newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, prevScale * factor));
-    if (newScale === prevScale) return;
-
-    const cx = typeof clientX === "number" ? clientX : (window.innerWidth / 2);
-    const cy = typeof clientY === "number" ? clientY : (window.innerHeight / 2);
-
-    offsetX = cx - (cx - offsetX) * (newScale / prevScale);
-    offsetY = cy - (cy - offsetY) * (newScale / prevScale);
-    scale = newScale;
-
-    scheduleRender(false);
-  }
-
-  function screenToGridFixed(clientX, clientY) {
-    const gx = Math.floor((clientX - offsetX) / scale);
-    const gy = Math.floor((clientY - offsetY) / scale);
-    if (gx < 0 || gy < 0 || gx >= W || gy >= H) return null;
-    return { x: gx, y: gy };
-  }
-
-  window.fitMapToScreen = fitMapToScreen;
-  window.resetView = fitMapToScreen;
-  window.zoomAt = function(clientX, clientY, factor) {
-    zoomStepAt(clientX, clientY, factor);
+  window.zoomBy = function(factor, clientX = window.innerWidth / 2, clientY = window.innerHeight / 2) {
+    const next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, scale * factor));
+    if (next === scale) return;
+    offsetX = clientX - (clientX - offsetX) * (next / scale);
+    offsetY = clientY - (clientY - offsetY) * (next / scale);
+    scale = next;
+    scheduleRender();
   };
-  window.screenToGrid = screenToGridFixed;
 
-  let saveTimer = null;
-  function scheduleLightSave() {
-    if (saveTimer) return;
-    saveTimer = setTimeout(() => {
-      saveTimer = null;
-      if (typeof saveLocalDraw === "function") {
-        try { saveLocalDraw(); } catch (e) {}
-      }
-    }, 900);
-  }
+  window.fitMapToScreen = fitScreen;
+  window.resetView = fitScreen;
 
-  const cvsEl = document.getElementById("canvas");
-  if (cvsEl && !cvsEl.dataset.tinyPixelBound) {
-    cvsEl.dataset.tinyPixelBound = "1";
-    cvsEl.addEventListener("pointerdown", (e) => {
+  // --- Події кліку, зуму та клавіші P ---
+  const cvs = document.getElementById("canvas");
+  if (cvs) {
+    cvs.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
-      const pt = screenToGridFixed(e.clientX, e.clientY);
-      if (!pt) return;
-
-      const eraseMode = Boolean(typeof isEraser !== "undefined" && isEraser);
+      const gx = Math.floor((e.clientX - offsetX) / scale);
+      const gy = Math.floor((e.clientY - offsetY) / scale);
+      if (gx < 0 || gy < 0 || gx >= W || gy >= H) return;
+      const erase = Boolean(typeof isEraser !== "undefined" && isEraser);
       const col = (typeof selectedColor === "string" && selectedColor) ? selectedColor : "#FA5252";
-      const stamp = detectAdminStampSize();
-
-      paintRectFast(pt.x, pt.y, stamp.w, stamp.h, col, eraseMode);
-      queueCloudRect(pt.x, pt.y, stamp.w, stamp.h, col, eraseMode);
-      scheduleLightSave();
-      scheduleRender(false);
+      const st = getAdminStamp();
+      paintRect(gx, gy, st.w, st.h, col, erase);
+      queueRect(gx, gy, st.w, st.h, col, erase);
+      scheduleRender();
     }, { passive: true });
 
-    cvsEl.addEventListener("pointermove", () => {
-      if (!isPanning) scheduleRender(false);
-    }, { passive: true });
-  }
+    cvs.addEventListener("pointermove", () => { if (!panning) scheduleRender(); }, { passive: true });
 
-  function bindCameraEvents() {
-    const cvs = document.getElementById("canvas");
-    const zoomInBtn = document.getElementById("zoomInBtn");
-    const zoomOutBtn = document.getElementById("zoomOutBtn");
-    const resetViewBtn = document.getElementById("resetViewBtn");
+    cvs.addEventListener("wheel", (e) => {
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      window.zoomBy(e.deltaY < 0 ? 1.18 : 0.84, e.clientX, e.clientY);
+    }, { passive: false, capture: true });
 
-    if (cvs && !cvs.dataset.camWheelBound) {
-      cvs.dataset.camWheelBound = "1";
-      cvs.addEventListener("wheel", (e) => {
+    cvs.addEventListener("mousedown", (e) => {
+      if (e.button === 1 || e.button === 2) {
         e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        const factor = e.deltaY < 0 ? 1.18 : 0.84;
-        zoomStepAt(e.clientX, e.clientY, factor);
-      }, { passive: false, capture: true });
-
-      cvs.addEventListener("mousedown", (e) => {
-        if (e.button === 1 || e.button === 2) {
-          e.preventDefault();
-          isPanning = true;
-          panStartX = e.clientX;
-          panStartY = e.clientY;
-          panOrigOffsetX = offsetX;
-          panOrigOffsetY = offsetY;
-        }
-      }, true);
-
-      cvs.addEventListener("contextmenu", (e) => e.preventDefault());
-
-      window.addEventListener("mousemove", (e) => {
-        if (!isPanning) return;
-        offsetX = panOrigOffsetX + (e.clientX - panStartX);
-        offsetY = panOrigOffsetY + (e.clientY - panStartY);
-        scheduleRender(false);
-      });
-
-      window.addEventListener("mouseup", (e) => {
-        if (e.button === 1 || e.button === 2) {
-          isPanning = false;
-          scheduleRender(true);
-        }
-      });
-    }
-
-    zoomInBtn?.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      zoomStepAt(window.innerWidth / 2, window.innerHeight / 2, 1.35);
+        panning = true; px0 = e.clientX; py0 = e.clientY; ox0 = offsetX; oy0 = offsetY;
+      }
     }, true);
-
-    zoomOutBtn?.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      zoomStepAt(window.innerWidth / 2, window.innerHeight / 2, 0.74);
-    }, true);
-
-    resetViewBtn?.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      fitMapToScreen();
-    }, true);
+    cvs.addEventListener("contextmenu", (e) => e.preventDefault());
   }
 
-  window.addEventListener("keydown", (event) => {
-    const target = event.target;
-    const tag = target && target.tagName ? target.tagName.toLowerCase() : "";
-    if (tag === "input" || tag === "textarea" || tag === "select" || Boolean(target && target.isContentEditable)) return;
+  window.addEventListener("mousemove", (e) => {
+    if (!panning) return;
+    offsetX = ox0 + (e.clientX - px0);
+    offsetY = oy0 + (e.clientY - py0);
+    scheduleRender();
+  });
+  window.addEventListener("mouseup", (e) => { if (e.button === 1 || e.button === 2) panning = false; });
 
-    const code = event.code || "";
-    const key = (event.key || "").toLowerCase();
-
-    if (code === "KeyP" || key === "p" || key === "з") {
-      if (!isAuthorizedOwner()) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-
-      const adminSection = document.getElementById("adminPanelSection");
-      const sidePanel = document.getElementById("sidePanel");
-      const nextOpen = (typeof adminMenuUnlocked !== "undefined") ? !Boolean(adminMenuUnlocked) : true;
-      if (typeof adminMenuUnlocked !== "undefined") adminMenuUnlocked = nextOpen;
+  window.addEventListener("keydown", (e) => {
+    const t = e.target;
+    if (t && /input|textarea|select/i.test(t.tagName)) return;
+    if (e.code === "KeyP" || ["p", "з"].includes((e.key || "").toLowerCase())) {
+      if (!isOwner()) return;
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      const sec = document.getElementById("adminPanelSection");
+      const side = document.getElementById("sidePanel");
+      const open = typeof adminMenuUnlocked !== "undefined" ? !Boolean(adminMenuUnlocked) : true;
+      if (typeof adminMenuUnlocked !== "undefined") adminMenuUnlocked = open;
       if (typeof isAdminAccount !== "undefined") isAdminAccount = true;
-      if (sidePanel && nextOpen) sidePanel.style.display = "flex";
-      if (adminSection) adminSection.style.display = nextOpen ? "flex" : "none";
-      bindAdminBrushControls();
+      if (side && open) side.style.display = "flex";
+      if (sec) sec.style.display = open ? "flex" : "none";
     }
   }, true);
 
+  // --- Фонове підтягування з урахуванням захисту свіжих кліків ---
   let pulling = false;
-
   async function pullCloud() {
-    if (pulling || Date.now() < authBlockedUntil || Date.now() < resourceBackoffUntil) return;
-    if (pendingCloudPixels.size > 0 || fetchQueue.length > 4) return;
-
+    if (pulling || Date.now() < blockUntil || pendingPatch.size > 0 || queue.length > 4) return;
     pulling = true;
     try {
-      const res = await runQueuedFetch(`${DB}/pixels.json`, { cache: "no-store" });
+      const res = await queuedFetch(`${DB}/pixels.json`, { cache: "no-store" });
       if (!res || !res.ok) return;
-      const pixels = await res.json();
-      if (!pixels || typeof pixels !== "object") return;
-
+      const data = await res.json();
+      if (!data || typeof data !== "object") return;
       const now = Date.now();
-      let changed = false;
+      for (const [k, v] of recentEdits.entries()) if (now > v.protectUntil) recentEdits.delete(k);
 
-      for (const [k, info] of recentLocalEdits.entries()) {
-        if (now > info.protectUntil) recentLocalEdits.delete(k);
-      }
-
-      const list = Object.values(pixels)
-        .filter((p) => p && typeof p.x === "number" && typeof p.y === "number" && (p.ts || 0) > lastSeenTs)
+      const items = Object.values(data)
+        .filter((p) => p && typeof p.x === "number" && typeof p.y === "number" && (p.ts || 0) > lastTs)
         .sort((a, b) => (a.ts || 0) - (b.ts || 0));
 
-      for (const p of list) {
-        const key = `${p.x}_${p.y}`;
-        const localGuard = recentLocalEdits.get(key);
-
-        if (localGuard && now < localGuard.protectUntil && (p.ts || 0) <= localGuard.ts) {
-          if ((p.ts || 0) > lastSeenTs) lastSeenTs = p.ts || 0;
+      let changed = false;
+      for (const p of items) {
+        const guard = recentEdits.get(`${p.x}_${p.y}`);
+        if (guard && now < guard.protectUntil && (p.ts || 0) <= guard.ts) {
+          if ((p.ts || 0) > lastTs) lastTs = p.ts || 0;
           continue;
         }
-
-        setPixelFast(p.x, p.y, p.color, Boolean(p.erase));
-        if ((p.ts || 0) > lastSeenTs) lastSeenTs = p.ts || 0;
+        paintRect(p.x, p.y, 1, 1, p.color, Boolean(p.erase));
+        if ((p.ts || 0) > lastTs) lastTs = p.ts || 0;
         changed = true;
       }
-
-      if (changed) scheduleRender(true);
-    } catch (e) {
-    } finally {
-      pulling = false;
-    }
+      if (changed) scheduleRender();
+    } catch (e) {} finally { pulling = false; }
   }
 
-  window.syncPixelsFromCloud = pullCloud;
-
   window.addEventListener("load", () => {
-    refreshWorldSizeLabels();
-    bindCameraEvents();
-    bindAdminBrushControls();
-    fitMapToScreen();
+    fitScreen();
     setTimeout(pullCloud, 1200);
     setInterval(pullCloud, 8000);
   });
